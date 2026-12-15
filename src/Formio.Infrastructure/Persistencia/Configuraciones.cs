@@ -20,6 +20,9 @@ internal static class Mapeo
     public const string Nutriente = "decimal(7,2)";
 }
 
+// Relaciones: cada FK de Formio.Db/Tables/*.sql está declarada acá con el mismo ON DELETE, para que EF ordene los
+// INSERT/UPDATE/DELETE de un mismo SaveChanges (padre antes que hijo). ModeloEfTests compara el modelo con los scripts.
+
 internal sealed class UsuarioConfig : IEntityTypeConfiguration<Usuario>
 {
     public void Configure(EntityTypeBuilder<Usuario> b)
@@ -39,6 +42,7 @@ internal sealed class RefreshTokenConfig : IEntityTypeConfiguration<RefreshToken
         b.Property(e => e.TokenHash).HasMaxLength(64);
         b.HasIndex(e => e.TokenHash).IsUnique();
         b.Ignore(e => e.EstaRevocado);
+        b.HasOne<Usuario>().WithMany().HasForeignKey(e => e.UsuarioId).OnDelete(DeleteBehavior.Cascade);
     }
 }
 
@@ -47,6 +51,7 @@ internal sealed class PerfilConfig : IEntityTypeConfiguration<Perfil>
     public void Configure(EntityTypeBuilder<Perfil> b)
     {
         b.Base("Perfiles");
+        b.HasOne<Usuario>().WithOne().HasForeignKey<Perfil>(e => e.UsuarioId).OnDelete(DeleteBehavior.Cascade);
         b.Property(e => e.AlturaCm).HasColumnType(Mapeo.Medida);
         b.Property(e => e.PesoObjetivoKg).HasColumnType(Mapeo.Peso);
         b.Property(e => e.RitmoObjetivoKgSemana).HasColumnType("decimal(3,2)");
@@ -160,6 +165,7 @@ internal sealed class ComidaItemConfig : IEntityTypeConfiguration<ComidaItem>
         b.Property(e => e.CarbohidratosG).HasColumnType(Mapeo.Nutriente);
         b.Property(e => e.GrasaG).HasColumnType(Mapeo.Nutriente);
         b.Ignore(e => e.Nutrientes);
+        b.HasOne<Alimento>().WithMany().HasForeignKey(e => e.AlimentoId).OnDelete(DeleteBehavior.SetNull);
     }
 }
 
@@ -231,6 +237,7 @@ internal sealed class RutinaEjercicioConfig : IEntityTypeConfiguration<RutinaEje
         b.Property(e => e.Nombre).HasMaxLength(120);
         b.Property(e => e.IncrementoKg).HasColumnType(Mapeo.Peso);
         b.Property(e => e.Notas).HasMaxLength(300);
+        b.HasOne<Ejercicio>().WithMany().HasForeignKey(e => e.EjercicioId).OnDelete(DeleteBehavior.SetNull);
     }
 }
 
@@ -242,6 +249,7 @@ internal sealed class SesionConfig : IEntityTypeConfiguration<SesionEntrenamient
         b.Property(e => e.CodigoRutina).HasMaxLength(20);
         b.Property(e => e.Nota).HasMaxLength(500);
         b.Ignore(e => e.DuracionMin);
+        b.HasOne<RutinaPlan>().WithMany().HasForeignKey(e => e.RutinaId).OnDelete(DeleteBehavior.Restrict);
         b.HasMany(e => e.Series).WithOne().HasForeignKey(s => s.SesionId).OnDelete(DeleteBehavior.Cascade);
         b.Navigation(e => e.Series).UsePropertyAccessMode(PropertyAccessMode.Field);
         b.HasIndex(e => e.Fecha);
@@ -273,6 +281,7 @@ internal sealed class RecordatorioConfig : IEntityTypeConfiguration<Recordatorio
     {
         b.Base("Recordatorios");
         b.HasIndex(e => new { e.Fecha, e.Tipo }).IsUnique();
+        b.HasOne<Notificacion>().WithMany().HasForeignKey(e => e.NotificacionId).OnDelete(DeleteBehavior.SetNull);
     }
 }
 

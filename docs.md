@@ -42,7 +42,8 @@ formio-api/
 │   └── Formio.Db              proyecto de base de datos: scripts .sql versionados y su runner
 ├── tests/
 │   ├── Formio.Domain.UnitTests       cálculos (TMB, US Navy, media móvil, logros, racha), plan A/B, progresión, entidades
-│   └── Formio.Application.UnitTests  cadenas de eventos con MediatR real + EF InMemory, auth, estimador, api key, secrets
+│   └── Formio.Application.UnitTests  cadenas de eventos con MediatR real + EF InMemory, auth, estimador, api key, secrets;
+│                                     integración con SQLite en memoria (foreign_keys=ON) y modelo de EF vs FKs de los scripts
 ├── deploy                    docker-compose.yml del VPS (formio-api, formio-minio y el init del bucket)
 ├── .github/workflows          CI y deploy
 ├── Dockerfile
@@ -87,6 +88,15 @@ formio-api/
   `PostDeploy/Alimentos.sql`. Un cambio de columna se agrega al script de la tabla con un `ALTER` condicional.
 - Tablas en PascalCase en español. Ids `CHAR(36)` (GUID).
 - Hangfire crea sus propias tablas con prefijo `Hangfire`.
+- **Claves foráneas también en el modelo de EF.** Cada `FOREIGN KEY` de `Tables/*.sql` está declarada en
+  `Configuraciones.cs` con el mismo `ON DELETE` (aunque la entidad no tenga navegación): así EF ordena los INSERT de un
+  mismo `SaveChanges` (padre antes que hijo). Hoy son 11: `Perfiles`→`Usuarios` (1-1), `RefreshTokens`→`Usuarios`,
+  `ComidaItems`→`Comidas` y →`Alimentos`, `RutinasPlan`→`PlanesEntrenamiento`, `RutinaEjercicios`→`RutinasPlan` y
+  →`Ejercicios`, `SesionesEntrenamiento`→`RutinasPlan`, `SeriesEntrenamiento`→`SesionesEntrenamiento`,
+  `Recordatorios`→`Notificaciones` y `MensajesCoach`→`ConversacionesCoach`. `Pesajes`, `Mediciones`, `Logros`,
+  `Notificaciones` y el resto no tienen FK (un solo usuario, sin `UsuarioId`).
+  `ModeloEfTests` falla si una FK nueva en un script no está en el modelo (o al revés), y los tests de integración
+  corren las altas de cada agregado contra SQLite en memoria con `foreign_keys=ON`.
 
 ```
 dotnet run --project src/Formio.Db -- --connection "Server=...;Database=formio;User Id=...;Password=..."
@@ -395,7 +405,8 @@ Dos capas, en este orden:
 
 - **Seed del dueño** al arrancar: si no hay usuario lo crea con `OWNER_EMAIL` y `OWNER_PASSWORD` (BCrypt, factor 12).
   Si existe y el email o la password del secret cambiaron, los actualiza: rotar el secret rota la credencial.
-  También crea el perfil con defaults si no existe. **No hay endpoint de registro.**
+  Es idempotente: nunca crea un segundo usuario. Si el usuario es nuevo lo guarda primero y después crea su perfil con
+  defaults (si ese usuario no tiene perfil). **No hay endpoint de registro.**
 - **Ningún secret en el repo.** `appsettings.json` tiene las claves vacías; los valores llegan por variables de entorno,
   que en el deploy salen de GitHub Secrets. Faltando uno obligatorio la API no arranca y dice cuál.
 - Swagger solo en `Development`.
@@ -694,11 +705,11 @@ Sin esos valores la app compila pero el login avisa que falta configurarla.
 |---|---|
 | Login | `POST /api/auth/login` · logout: `POST /api/auth/logout` |
 | Inicio | `GET /api/dashboard` (peso y diferencia vs ayer y vs hace 7 días calculadas con `tendencia30Dias`, anillo de kcal, rutina con "Empezar", racha, gráfico de 30 días) |
-| Peso | `GET/POST/DELETE /api/pesos` (gráfico con `diario[].pesoKg`, `mediaMovil7` y línea de `pesoObjetivoKg`; rangos 30/90/365 días). **Editar** un pesaje: `PUT /api/pesos/{id}` `{ fechaHora?, pesoKg, nota? }` |
+| Peso | `GET/POST/DELETE /api/pesos` (gráfico con `diario[].pesoKg`, `mediaMovil7` y línea de `pesoObjetivoKg`; rangos 30/90/365 días). **Editar** un pesaje: `PUT /api/pesos/{id}` `{ fechaHora?, pesoKg, nota? }` (conserva el id; la app manda siempre `nota`, porque la API la reemplaza y `null` la borra) |
 | Peso › Mediciones | `GET/POST/DELETE /api/mediciones` (cintura y cuello obligatorios; muestra `porcentajeGrasa`) |
 | Comidas | `GET /api/comidas?fecha`, `GET /api/comidas/resumen?fecha`, `DELETE` de comida e ítem; navegación entre días (no futuros) |
 | Agregar comida | catálogo `GET /api/alimentos?buscar` o texto libre `POST /api/comidas/estimar` → revisar/editar → `POST /api/comidas` (o `POST /api/comidas/{id}/items` para sumar a una existente) |
-| Gym | `GET /api/plan` (404 → ofrece `POST /api/plan/generar`), `GET /api/gym/plan-semanal?fecha` (la semana de lunes a domingo en una llamada), `GET /api/plan/rutina-del-dia`, `GET /api/entrenamientos/racha`, `GET /api/entrenamientos?desde&hasta` |
+| Gym | `GET /api/plan` (404 → ofrece `POST /api/plan/generar`), `GET /api/gym/plan-semanal` (la semana actual de lunes a domingo en una llamada), `GET /api/plan/rutina-del-dia` (solo hoy: card "Empezar" y sesión), `GET /api/entrenamientos/racha`, `GET /api/entrenamientos?desde&hasta` |
 | Sesión activa | `POST /api/entrenamientos` → `POST /api/entrenamientos/{id}/series` → `POST /api/entrenamientos/{id}/finalizar`; si la rutina del día trae `sesionId` la retoma con `GET /api/entrenamientos/{id}`. Imágenes, instrucciones con `GET /api/ejercicios/{id}`; temporizador de descanso con `descansoSeg` |
 | Progreso por ejercicio | `GET /api/ejercicios/{id}/historial` (mejor peso, volumen) |
 | Cuenta | `GET/PUT /api/perfil`, `GET/PUT /api/perfil/alimentos-no-consumidos`, `GET /api/logros`, racha, `GET /api/pesos` (el mismo rango que la pestaña Peso) y `GET /api/mediciones` para los gráficos de peso, medidas y cargas |
@@ -728,13 +739,10 @@ aproximadas) con el botón **"Registrar como comida"**, que abre "Agregar comida
 (nombre de la receta, kcal y proteína; gramos sumando los ingredientes en g, o 300 g) para revisar antes de guardar.
 Si la receta no trae kcal, abre la estimación por texto con los ingredientes.
 
-La app detecta la receta, en este orden:
-
-1. Un campo `receta` en `data` de `POST /api/coach/mensaje` (y en cada mensaje de la conversación) con la forma
-   de la IA: `{ nombre, ingredientes: [{ nombre, cantidad }], pasos, kcalAprox, proteinaAprox }`.
-   La API lo reenvía y lo guarda (ver sección 10); es opcional y la app no se rompe si no viene.
-2. Un bloque ```` ```json ```` dentro del texto con esa misma forma.
-3. Markdown con encabezados "Ingredientes" y "Pasos"/"Preparación", y kcal/proteína en las líneas cercanas.
+La card sale **solo** del campo `receta` de `data` en `POST /api/coach/mensaje` y de cada mensaje de
+`GET /api/coach/conversaciones/{id}`, con la forma de la IA `{ nombre, ingredientes: [{ nombre, cantidad }], pasos,
+kcalAprox, proteinaAprox }` (ver sección 10). Si viene `null`, vacío o sin ingredientes ni pasos, el mensaje se
+muestra solo como texto: la app no busca recetas dentro del texto.
 
 ### Notificaciones (segundo plano)
 

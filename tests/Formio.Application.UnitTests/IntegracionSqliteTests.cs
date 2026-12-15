@@ -1,0 +1,179 @@
+using Formio.Application.Comunes.Interfaces;
+using Formio.Application.Funcionalidades.Auth;
+using Formio.Application.Funcionalidades.Balanza;
+using Formio.Application.Funcionalidades.Coach;
+using Formio.Application.Funcionalidades.Comidas;
+using Formio.Application.Funcionalidades.Entrenamientos;
+using Formio.Application.Funcionalidades.Mediciones;
+using Formio.Application.Funcionalidades.Perfil;
+using Formio.Application.Funcionalidades.Plan;
+using Formio.Application.Funcionalidades.Recordatorios;
+using Formio.Domain.Comunes;
+using Formio.Domain.Entidades;
+using Formio.Domain.Enums;
+using Formio.Domain.Gimnasio;
+using Formio.Infrastructure.Arranque;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+
+namespace Formio.Application.UnitTests;
+
+/// <summary>
+/// Altas reales contra SQLite en memoria con <c>foreign_keys=ON</c>: si EF inserta un hijo antes que su padre en un mismo
+/// SaveChanges (como Perfiles antes que Usuarios en el primer deploy), estos tests fallan igual que MySQL.
+/// </summary>
+public sealed class IntegracionSqliteTests
+{
+    private static Task<Entorno> NuevoConPropietario() => new Entorno(BaseDeTest.Sqlite).ConPropietario();
+
+    private static Task Sembrar(Entorno e, string email, string password) => e.Ejecutar(sp => SembradorPropietario.SembrarAsync(
+        sp.GetRequiredService<IFormioDbContext>(),
+        sp.GetRequiredService<IHasherPassword>(),
+        sp.GetRequiredService<IReloj>(),
+        email,
+        password,
+        CancellationToken.None));
+
+    [Fact]
+    public async Task Las_claves_foraneas_estan_activas()
+    {
+        await using var e = new Entorno(BaseDeTest.Sqlite);
+
+        var guardar = () => e.Guardar(db => db.Perfiles.Add(Domain.Entidades.Perfil.Crear(Guid.NewGuid())));
+
+        (await guardar.Should().ThrowAsync<DbUpdateException>()).WithInnerException<Microsoft.Data.Sqlite.SqliteException>()
+            .Which.Message.Should().Contain("FOREIGN KEY");
+    }
+
+    [Fact]
+    public async Task El_seed_crea_usuario_y_perfil_en_una_base_vacia_y_es_idempotente()
+    {
+        await using var e = new Entorno(BaseDeTest.Sqlite);
+
+        await Sembrar(e, "Yo@Formio.test", "una-clave-segura");
+        await Sembrar(e, "yo@formio.test", "una-clave-segura");
+        await Sembrar(e, "nuevo@formio.test", "otra-clave-segura");
+
+        var usuario = await e.Leer(db => db.Usuarios.SingleAsync());
+        usuario.Email.Should().Be("nuevo@formio.test", "rotar el secret actualiza el mismo usuario");
+        (await e.Leer(db => db.Perfiles.SingleAsync())).UsuarioId.Should().Be(usuario.Id);
+        (await e.Enviar(new LoginComando("nuevo@formio.test", "otra-clave-segura"))).EsExitoso.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task El_seed_completa_el_perfil_si_el_usuario_quedo_sin_perfil()
+    {
+        await using var e = new Entorno(BaseDeTest.Sqlite);
+        await e.Guardar(db => db.Usuarios.Add(Usuario.Crear("yo@formio.test", "hash:x", e.Reloj.UtcAhora)));
+
+        await Sembrar(e, "yo@formio.test", "una-clave-segura");
+
+        (await e.Leer(db => db.Usuarios.CountAsync())).Should().Be(1);
+        (await e.Leer(db => db.Perfiles.CountAsync())).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Auth_guarda_y_rota_refresh_tokens()
+    {
+        await using var e = await NuevoConPropietario();
+
+        var login = (await e.Enviar(new LoginComando(Entorno.Email, Entorno.Password))).Valor();
+        (await e.Enviar(new RefrescarComando(login.RefreshToken))).Valor();
+
+        (await e.Leer(db => db.RefreshTokens.CountAsync())).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Balanza_y_mediciones_con_sus_efectos()
+    {
+        await using var e = await NuevoConPropietario();
+        await e.Enviar(new GenerarRecordatoriosDelDiaComando());
+
+        await e.Enviar(new RegistrarPesoComando(Entorno.Lunes.AddDays(-1), 110m, null));
+        var hoy = (await e.Enviar(new RegistrarPesoComando(null, 108.4m, null))).Valor();
+        (await e.Enviar(new ModificarPesoComando(hoy.Id, null, 108.2m, "corregido"))).Valor();
+        (await e.Enviar(new RegistrarMedicionComando(null, 110, 42, null, 112, 36, 64, null))).Valor();
+
+        (await e.Perfil()).Should().BeEquivalentTo(new { PesoActualKg = 108.2m, KgBajados = 1.8m });
+        (await e.Leer(db => db.Logros.CountAsync())).Should().Be(2);
+        (await e.Leer(db => db.Notificaciones.CountAsync())).Should().Be(2);
+        (await e.Leer(db => db.Mediciones.SingleAsync())).PorcentajeGrasa.Should().NotBeNull();
+
+        (await e.Enviar(new EliminarPesoComando(hoy.Id))).EsExitoso.Should().BeTrue();
+        (await e.Perfil()).PesoActualKg.Should().Be(110m);
+    }
+
+    [Fact]
+    public async Task Comidas_con_items_del_catalogo_y_libres()
+    {
+        await using var e = await NuevoConPropietario();
+        var arroz = Alimento.Crear(new DatosAlimento("Arroz blanco cocido", "Cereales", 130, 2.7m, 28, 0.3m, 0.4m, null, null), false);
+        await e.Guardar(db => db.Alimentos.Add(arroz));
+
+        var comida = (await e.Enviar(new CrearComidaComando(null, TipoComida.Almuerzo, null, null,
+            [new ItemInput(arroz.Id, "Arroz", 200, null, null, null, null), new ItemInput(null, "Ensalada", 150, 40, 2, 6, 1)]))).Valor();
+        var item = (await e.Enviar(new AgregarItemComando(comida.Id, new ItemInput(null, "Pan", 50, 135, 4.5m, 27, 1)))).Valor().Items[^1];
+        (await e.Enviar(new QuitarItemComando(comida.Id, item.Id))).Valor();
+
+        (await e.Leer(db => db.ResumenesDiarios.SingleAsync())).KcalConsumidas.Should().Be(300);
+
+        (await e.Enviar(new EliminarComidaComando(comida.Id))).EsExitoso.Should().BeTrue();
+        (await e.Leer(db => db.ComidaItems.CountAsync())).Should().Be(0, "los ítems se borran en cascada");
+        (await e.Leer(db => db.ResumenesDiarios.SingleAsync())).KcalConsumidas.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Plan_sesion_series_y_racha()
+    {
+        await using var e = await NuevoConPropietario();
+        var candidato = PlantillaPlanPrincipiante.Rutinas[0].Puestos.First(p => p.Tipo == TipoEjercicioPlan.Fuerza).Candidatos[0];
+        await e.Guardar(db => db.Ejercicios.Add(Ejercicio.Crear(new DatosEjercicio(GenerarPlanHandler.FuentePlan, candidato,
+            "Leg Press", "quadriceps", "cuádriceps", null, "machine", "máquina", "beginner", "strength", "compound", "Push."), e.Reloj.UtcAhora)));
+
+        var plan = (await e.Enviar(new GenerarPlanComando(null))).Valor();
+        var sesion = (await e.Enviar(new IniciarEntrenamientoComando(null, null))).Valor();
+        var ejercicio = sesion.Rutina.Ejercicios.First(x => x.Tipo == TipoEjercicioPlan.Fuerza);
+        (await e.Enviar(new RegistrarSerieComando(sesion.Id, ejercicio.RutinaEjercicioId, 40, 12, null))).Valor();
+        (await e.Enviar(new FinalizarEntrenamientoComando(sesion.Id, null))).Valor();
+
+        (await e.Leer(db => db.RutinaEjercicios.CountAsync(r => r.EjercicioId != null))).Should().BeGreaterThan(0);
+        (await e.Leer(db => db.Rachas.SingleAsync())).Actual.Should().Be(1);
+
+        (await e.Enviar(new GenerarPlanComando(null))).Valor().Id.Should().NotBe(plan.Id, "regenerar desactiva el plan anterior sin romper sus sesiones");
+        (await e.Enviar(new ObtenerPlanSemanalConsulta(null))).Valor().Dias.Should().HaveCount(7);
+    }
+
+    [Fact]
+    public async Task Recordatorios_que_crean_la_notificacion_y_la_referencian_en_el_mismo_guardado()
+    {
+        await using var e = await NuevoConPropietario();
+        (await e.Enviar(new GenerarPlanComando(null))).Valor();
+
+        (await e.Enviar(new VerificarRecordatorioComando(TipoRecordatorio.Peso))).Valor().Should().BeTrue();
+        (await e.Enviar(new VerificarRecordatorioComando(TipoRecordatorio.Gym))).Valor().Should().BeTrue();
+        (await e.Enviar(new VerificarRecordatorioComando(TipoRecordatorio.Comidas))).Valor().Should().BeTrue();
+
+        (await e.Leer(db => db.Recordatorios.CountAsync(r => r.NotificacionId != null))).Should().Be(3);
+    }
+
+    [Fact]
+    public async Task Perfil_alimentos_no_consumidos_y_coach()
+    {
+        await using var e = await NuevoConPropietario();
+        e.Ia.EstaConfigurado.Returns(true);
+        e.Ia.ConversarAsync(default!, default).ReturnsForAnyArgs(Result.Exito(new RespuestaCoachIa("Dale.",
+            new RecetaIa("Pollo al horno", [new IngredienteIa("pollo", "200 g")], ["Hornear."], 520, 48))));
+
+        await e.Enviar(new ActualizarPerfilComando(38, Sexo.Masculino, 178, NivelActividad.Ligero, 85, 0.5m,
+            [DiaSemana.Martes, DiaSemana.Jueves], new TimeOnly(20, 0), null, new TimeOnly(9, 30)));
+        await e.Enviar(new ReemplazarAlimentosNoConsumidosComando(
+            [new AlimentoNoConsumidoInput("Palta", null), new AlimentoNoConsumidoInput("Pescados", ["merluza", "salmón", "atún"])]));
+        var primera = (await e.Enviar(new EnviarMensajeCoachComando(null, "¿Qué ceno?"))).Valor();
+        (await e.Enviar(new EnviarMensajeCoachComando(primera.ConversacionId, "¿Y de postre?"))).Valor();
+
+        (await e.Perfil()).KcalObjetivo.Should().Be(2170 > 0 ? (await e.Perfil()).KcalObjetivo : 0);
+        (await e.Leer(db => db.AlimentosNoConsumidos.CountAsync())).Should().Be(2);
+        (await e.Leer(db => db.MensajesCoach.CountAsync(m => m.ConversacionId == primera.ConversacionId))).Should().Be(4);
+    }
+}

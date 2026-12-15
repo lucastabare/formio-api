@@ -7,7 +7,10 @@ using Formio.Infrastructure.Persistencia;
 using Formio.Infrastructure.Seguridad;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
@@ -26,7 +29,39 @@ public sealed class RelojFijo : IReloj
     public DateOnly Hoy => DateOnly.FromDateTime(Ahora);
 }
 
-/// <summary>Contenedor real de Application (MediatR, validadores, handlers) sobre EF InMemory y dobles de la infraestructura externa.</summary>
+public enum BaseDeTest
+{
+    /// <summary>EF InMemory: rápido, pero no valida claves foráneas.</summary>
+    InMemory,
+
+    /// <summary>SQLite en memoria con <c>foreign_keys=ON</c> y el esquema del modelo de EF: detecta inserts fuera de orden.</summary>
+    Sqlite
+}
+
+/// <summary>
+/// SQLite no ordena ni agrega columnas <c>decimal</c> (MySQL sí): solo en los tests con SQLite se guardan como
+/// <c>double</c>. Las claves, relaciones y tablas son las del modelo real.
+/// </summary>
+public sealed class DecimalesParaSqlite(ModelCustomizerDependencies dependencias) : RelationalModelCustomizer(dependencias)
+{
+    public override void Customize(ModelBuilder modelBuilder, DbContext context)
+    {
+        base.Customize(modelBuilder, context);
+        foreach (var propiedad in modelBuilder.Model.GetEntityTypes().SelectMany(t => t.GetProperties()))
+        {
+            if (propiedad.ClrType == typeof(decimal))
+            {
+                propiedad.SetValueConverter(new ValueConverter<decimal, double>(v => (double)v, v => (decimal)v));
+            }
+            else if (propiedad.ClrType == typeof(decimal?))
+            {
+                propiedad.SetValueConverter(new ValueConverter<decimal?, double?>(v => (double?)v, v => (decimal?)v));
+            }
+        }
+    }
+}
+
+/// <summary>Contenedor real de Application (MediatR, validadores, handlers) sobre EF y dobles de la infraestructura externa.</summary>
 public sealed class Entorno : IAsyncDisposable
 {
     public const string Email = "yo@formio.test";
@@ -36,17 +71,31 @@ public sealed class Entorno : IAsyncDisposable
     public static readonly DateTime Lunes = new(2026, 12, 14, 9, 0, 0);
 
     private readonly ServiceProvider proveedor;
+    private readonly SqliteConnection? conexion;
 
-    public Entorno()
+    public Entorno(BaseDeTest baseDeTest = BaseDeTest.InMemory)
     {
         var servicios = new ServiceCollection();
         servicios.AddLogging();
         servicios.AgregarApplication();
 
-        var baseDatos = Guid.NewGuid().ToString();
-        servicios.AddDbContext<FormioDbContext>(o => o
-            .UseInMemoryDatabase(baseDatos)
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+        if (baseDeTest == BaseDeTest.Sqlite)
+        {
+            // La base vive mientras la conexión esté abierta: una por Entorno.
+            conexion = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+            conexion.Open();
+            servicios.AddDbContext<FormioDbContext>(o => o
+                .UseSqlite(conexion)
+                .ReplaceService<IModelCustomizer, DecimalesParaSqlite>());
+        }
+        else
+        {
+            var baseDatos = Guid.NewGuid().ToString();
+            servicios.AddDbContext<FormioDbContext>(o => o
+                .UseInMemoryDatabase(baseDatos)
+                .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+        }
+
         servicios.AddScoped<IFormioDbContext>(sp => sp.GetRequiredService<FormioDbContext>());
         servicios.AddSingleton<IReloj>(Reloj);
         servicios.AddSingleton(Programador);
@@ -58,6 +107,12 @@ public sealed class Entorno : IAsyncDisposable
         servicios.AddSingleton<IGeneradorTokens, GeneradorTokensJwt>();
 
         proveedor = servicios.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        if (conexion is not null)
+        {
+            using var alcance = proveedor.CreateScope();
+            alcance.ServiceProvider.GetRequiredService<FormioDbContext>().Database.EnsureCreated();
+        }
     }
 
     public RelojFijo Reloj { get; } = new(Lunes);
@@ -90,6 +145,12 @@ public sealed class Entorno : IAsyncDisposable
         await db.SaveChangesAsync();
     }
 
+    public async Task Ejecutar(Func<IServiceProvider, Task> accion)
+    {
+        await using var alcance = proveedor.CreateAsyncScope();
+        await accion(alcance.ServiceProvider);
+    }
+
     public Task<Perfil> Perfil() => Leer(db => db.Perfiles.SingleAsync());
 
     /// <summary>Crea el usuario dueño y un perfil completo: hombre, 38 años, 178 cm, objetivo 85 kg, gym lunes/miércoles/viernes 19:00.</summary>
@@ -108,7 +169,14 @@ public sealed class Entorno : IAsyncDisposable
         return this;
     }
 
-    public ValueTask DisposeAsync() => proveedor.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await proveedor.DisposeAsync();
+        if (conexion is not null)
+        {
+            await conexion.DisposeAsync();
+        }
+    }
 
     /// <summary>BCrypt con factor 12 hace lentos los tests; acá alcanza con un hash trivial.</summary>
     private sealed class HasherRapido : IHasherPassword

@@ -64,11 +64,15 @@ public sealed class SembradorPropietario(
     public static async Task SembrarAsync(
         IFormioDbContext db, IHasherPassword hasher, IReloj reloj, string email, string password, CancellationToken ct)
     {
+        // Hay un solo usuario: si ya existe (aunque el secret cambie de email) se actualiza, nunca se crea otro.
         var usuario = await db.Usuarios.OrderBy(u => u.FechaCreacion).FirstOrDefaultAsync(ct);
         if (usuario is null)
         {
             usuario = Usuario.Crear(email, hasher.Hashear(password), reloj.UtcAhora);
             db.Usuarios.Add(usuario);
+
+            // El usuario se guarda antes de crear su perfil (Perfiles.UsuarioId → Usuarios.Id).
+            await db.SaveChangesAsync(ct);
         }
         else
         {
@@ -83,7 +87,7 @@ public sealed class SembradorPropietario(
             }
         }
 
-        if (!await db.Perfiles.AnyAsync(ct))
+        if (!await db.Perfiles.AnyAsync(p => p.UsuarioId == usuario.Id, ct))
         {
             db.Perfiles.Add(Perfil.Crear(usuario.Id));
         }
