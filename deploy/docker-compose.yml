@@ -1,0 +1,73 @@
+# Formio en el VPS. Vive en /opt/formio junto al .env que genera el workflow de deploy
+# (docker compose lo usa para interpolar este archivo y formio-api lo recibe como env_file).
+# nginx publica https://formio.canchayasoft.com: /api y /health → 127.0.0.1:5090, /media → 127.0.0.1:9030/formio-ejercicios.
+
+name: formio
+
+services:
+  formio-api:
+    image: ${FORMIO_IMAGEN:?falta FORMIO_IMAGEN en /opt/formio/.env}
+    container_name: formio-api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      TZ: America/Argentina/Cordoba
+    ports:
+      - "127.0.0.1:5090:8080"
+    depends_on:
+      formio-minio:
+        condition: service_healthy
+    networks:
+      - formio-net
+
+  formio-minio:
+    image: ${FORMIO_MINIO_IMAGEN:-ghcr.io/lucastabare/minio:RELEASE.2025-09-07T16-13-09Z}
+    container_name: formio-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?falta MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?falta MINIO_SECRET_KEY}
+      TZ: America/Argentina/Cordoba
+    volumes:
+      - /opt/formio/minio-data:/data
+    ports:
+      - "127.0.0.1:9030:9000"
+      - "127.0.0.1:9031:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - formio-net
+
+  # Corre una vez en cada `up`: crea el bucket de imágenes de ejercicios y le da lectura anónima
+  # (las URLs públicas las sirve nginx en /media). Es idempotente.
+  formio-minio-init:
+    image: ${FORMIO_MINIO_IMAGEN:-ghcr.io/lucastabare/minio:RELEASE.2025-09-07T16-13-09Z}
+    container_name: formio-minio-init
+    restart: "no"
+    depends_on:
+      formio-minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+      FORMIO_BUCKET: formio-ejercicios
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set formio http://formio-minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null
+        mc mb --ignore-existing "formio/$$FORMIO_BUCKET"
+        mc anonymous set download "formio/$$FORMIO_BUCKET"
+        echo "Bucket $$FORMIO_BUCKET listo con lectura pública"
+    networks:
+      - formio-net
+
+networks:
+  formio-net:
+    external: true

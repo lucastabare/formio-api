@@ -1,0 +1,31 @@
+{
+  "carpetas": ["Tables", "Views", "PostDeploy"],
+  "orden": {
+    "Tables": [
+      "Usuarios",
+      "RefreshTokens",
+      "Perfiles",
+      "AlimentosNoConsumidos",
+      "Pesajes",
+      "Mediciones",
+      "Logros",
+      "Alimentos",
+      "Comidas",
+      "ComidaItems",
+      "ResumenesDiarios",
+      "Ejercicios",
+      "PlanesEntrenamiento",
+      "RutinasPlan",
+      "RutinaEjercicios",
+      "SesionesEntrenamiento",
+      "SeriesEntrenamiento",
+      "Rachas",
+      "Notificaciones",
+      "Recordatorios",
+      "ConversacionesCoach",
+      "MensajesCoach"
+    ],
+    "Views": ["vw_HistorialEjercicio"],
+    "PostDeploy": ["Alimentos", "AlimentosNoConsumidos"]
+  }
+}

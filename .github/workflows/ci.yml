@@ -1,0 +1,38 @@
+name: CI
+
+# Build y tests. Corre en cada PR a main y, en cada push a main, como primer paso del Deploy (workflow_call),
+# así un push a main no compila dos veces.
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+
+jobs:
+  build-and-test:
+    name: Build y tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configurar .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore Formio.sln
+
+      - name: Build
+        run: dotnet build Formio.sln -c Release --no-restore -warnaserror
+
+      - name: Validar los scripts de base de datos contra el manifest
+        run: dotnet run --project src/Formio.Db -c Release --no-build -- --dry-run
+
+      - name: Tests
+        run: dotnet test Formio.sln -c Release --no-build --logger "console;verbosity=normal"

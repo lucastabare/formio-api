@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS `Ejercicios` (
+    `Id` CHAR(36) COLLATE utf8mb4_bin NOT NULL,
+    `Fuente` VARCHAR(40) NOT NULL,
+    `IdExterno` VARCHAR(120) NOT NULL,
+    `Nombre` VARCHAR(200) NOT NULL,
+    `NombreEs` VARCHAR(200) NULL,
+    `GrupoMuscular` VARCHAR(60) NULL,
+    `GrupoMuscularEs` VARCHAR(60) NULL,
+    `MusculosSecundarios` VARCHAR(300) NULL,
+    `Equipamiento` VARCHAR(60) NULL,
+    `EquipamientoEs` VARCHAR(60) NULL,
+    `Nivel` VARCHAR(30) NULL,
+    `Categoria` VARCHAR(40) NULL,
+    `Mecanica` VARCHAR(30) NULL,
+    `Instrucciones` TEXT NULL,
+    `InstruccionesEs` TEXT NULL,
+    `Imagen1Key` VARCHAR(300) NULL,
+    `Imagen2Key` VARCHAR(300) NULL,
+    `FechaImportacion` DATETIME(6) NOT NULL,
+    PRIMARY KEY (`Id`),
+    UNIQUE KEY `UX_Ejercicios_Fuente_IdExterno` (`Fuente`, `IdExterno`),
+    KEY `IX_Ejercicios_GrupoMuscular` (`GrupoMuscular`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

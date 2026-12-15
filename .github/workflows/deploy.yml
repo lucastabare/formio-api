@@ -1,0 +1,244 @@
+name: Deploy
+
+# Cada push a main: build y tests (CI) → imagen a GHCR → SSH al VPS → /opt/formio/.env desde los secrets →
+# esquema de base → docker compose pull && up -d → smoke test, con vuelta a la imagen anterior si falla.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  docker-build-push:
+    name: Build y push de la imagen
+    runs-on: ubuntu-latest
+    needs: ci
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Nombre de la imagen
+        env:
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+        run: echo "IMAGEN=ghcr.io/$(printf '%s' "$GHCR_USERNAME" | tr '[:upper:]' '[:lower:]')/formio-api" >> "$GITHUB_ENV"
+
+      - name: Configurar Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login en GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ secrets.GHCR_USERNAME }}
+          password: ${{ secrets.GHCR_TOKEN }}
+
+      - name: Build y push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGEN }}:${{ github.sha }}
+            ${{ env.IMAGEN }}:latest
+          build-args: |
+            FORMIO_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy en el VPS
+    runs-on: ubuntu-latest
+    needs: docker-build-push
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Copiar docker-compose.yml a /opt/formio
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          port: ${{ secrets.VPS_PORT }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          source: deploy/docker-compose.yml
+          target: /opt/formio
+          strip_components: 1
+
+      - name: Desplegar por SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          COMMIT: ${{ github.sha }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          DB_CONNECTION: ${{ secrets.DB_CONNECTION }}
+          JWT_KEY: ${{ secrets.JWT_KEY }}
+          FORMIO_API_KEY: ${{ secrets.FORMIO_API_KEY }}
+          OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
+          OWNER_PASSWORD: ${{ secrets.OWNER_PASSWORD }}
+          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ACCESS_KEY }}
+          MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
+          MINIO_ENDPOINT: ${{ secrets.MINIO_ENDPOINT }}
+          IA_URL: ${{ secrets.IA_URL }}
+          IA_API_KEY: ${{ secrets.IA_API_KEY }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          port: ${{ secrets.VPS_PORT }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          envs: COMMIT,GHCR_USERNAME,GHCR_TOKEN,DB_CONNECTION,JWT_KEY,FORMIO_API_KEY,OWNER_EMAIL,OWNER_PASSWORD,MINIO_ACCESS_KEY,MINIO_SECRET_KEY,MINIO_ENDPOINT,IA_URL,IA_API_KEY
+          command_timeout: 20m
+          script: |
+            set -eu
+            DIR=/opt/formio
+            BASE=http://127.0.0.1:5090
+            cd "$DIR"
+
+            if ! docker network inspect formio-net >/dev/null 2>&1; then
+              echo "DEPLOY_FALLO: no existe la red externa formio-net."
+              exit 1
+            fi
+            mkdir -p "$DIR/minio-data"
+
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+
+            IMAGEN="ghcr.io/$(printf '%s' "$GHCR_USERNAME" | tr '[:upper:]' '[:lower:]')/formio-api:$COMMIT"
+
+            # El .env lo leen docker compose (interpolación) y formio-api (env_file). Los valores van entre
+            # comillas simples para que compose no interprete '$' ni '#': no pueden tener comillas simples ni saltos de línea.
+            for NOMBRE in DB_CONNECTION JWT_KEY FORMIO_API_KEY OWNER_EMAIL OWNER_PASSWORD MINIO_ACCESS_KEY MINIO_SECRET_KEY MINIO_ENDPOINT IA_URL IA_API_KEY; do
+              eval "VALOR=\${$NOMBRE:-}"
+              if [ -z "$VALOR" ]; then
+                echo "DEPLOY_FALLO: el secret $NOMBRE está vacío."
+                exit 1
+              fi
+              case "$VALOR" in
+                *"'"*|*"
+            "*)
+                  echo "DEPLOY_FALLO: el secret $NOMBRE no puede tener comillas simples ni saltos de línea."
+                  exit 1
+                  ;;
+              esac
+            done
+
+            linea() { printf "%s='%s'\n" "$1" "$2"; }
+
+            escribir_env() {
+              (
+                umask 077
+                {
+                  echo "# Generado por el workflow Deploy ($COMMIT). No editar a mano: se pisa en cada deploy."
+                  linea FORMIO_IMAGEN "$1"
+                  linea TZ "America/Argentina/Cordoba"
+                  linea DB_CONNECTION_STRING "$DB_CONNECTION"
+                  linea FORMIO_API_KEY "$FORMIO_API_KEY"
+                  linea JWT_SECRET "$JWT_KEY"
+                  linea OWNER_EMAIL "$OWNER_EMAIL"
+                  linea OWNER_PASSWORD "$OWNER_PASSWORD"
+                  linea MINIO_ENDPOINT "$MINIO_ENDPOINT"
+                  linea MINIO_ACCESS_KEY "$MINIO_ACCESS_KEY"
+                  linea MINIO_SECRET_KEY "$MINIO_SECRET_KEY"
+                  linea TALLERYA_IA_URL "$IA_URL"
+                  linea TALLERYA_IA_API_KEY "$IA_API_KEY"
+                } > "$DIR/.env.nuevo"
+              )
+              mv "$DIR/.env.nuevo" "$DIR/.env"
+            }
+
+            ANTERIOR=""
+            if [ -f "$DIR/.env" ]; then
+              ANTERIOR=$(sed -n "s/^FORMIO_IMAGEN='\(.*\)'$/\1/p" "$DIR/.env")
+            fi
+
+            volver() {
+              if [ -z "$ANTERIOR" ]; then
+                echo "No hay versión anterior a la que volver (primer deploy): el contenedor queda para inspeccionarlo."
+                return
+              fi
+              echo "Se vuelve a $ANTERIOR"
+              escribir_env "$ANTERIOR"
+              docker compose up -d formio-api || true
+            }
+
+            escribir_env "$IMAGEN"
+
+            if ! docker compose pull; then
+              echo "DEPLOY_FALLO: no se pudieron bajar las imágenes."
+              [ -n "$ANTERIOR" ] && escribir_env "$ANTERIOR"
+              exit 1
+            fi
+
+            echo "----- esquema de base de datos -----"
+            if ! docker compose run --rm --no-deps -T --entrypoint dotnet formio-api db/Formio.Db.dll; then
+              echo "DEPLOY_FALLO: no se pudo aplicar el esquema. La API sigue en la versión anterior."
+              [ -n "$ANTERIOR" ] && escribir_env "$ANTERIOR"
+              exit 1
+            fi
+
+            docker compose up -d --remove-orphans
+
+            codigo() {
+              curl --silent --output /dev/null --write-out '%{http_code}' --max-time 15 "$@" || true
+            }
+
+            json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+            smoke() {
+              curl --fail --silent --max-time 15 "$BASE/health/ready" >/dev/null || { echo "Smoke: /health/ready no responde."; return 1; }
+
+              [ "$(codigo "$BASE/api/perfil")" = "401" ] || { echo "Smoke: /api/perfil sin X-Api-Key tiene que dar 401."; return 1; }
+              [ "$(codigo -H "X-Api-Key: $FORMIO_API_KEY" "$BASE/api/perfil")" = "401" ] || { echo "Smoke: /api/perfil sin JWT tiene que dar 401."; return 1; }
+
+              TOKEN=$(curl --silent --max-time 20 -X POST "$BASE/api/auth/login" \
+                -H "X-Api-Key: $FORMIO_API_KEY" -H 'Content-Type: application/json' \
+                -d "{\"email\":\"$(json "$OWNER_EMAIL")\",\"password\":\"$(json "$OWNER_PASSWORD")\"}" \
+                | sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p')
+              [ -n "$TOKEN" ] || { echo "Smoke: el login del dueño no devolvió token."; return 1; }
+
+              for RUTA in /api/perfil /api/dashboard /api/recordatorios/pendientes; do
+                CODIGO=$(codigo -H "X-Api-Key: $FORMIO_API_KEY" -H "Authorization: Bearer $TOKEN" "$BASE$RUTA")
+                [ "$CODIGO" = "200" ] || { echo "Smoke: $RUTA devolvió $CODIGO."; return 1; }
+              done
+              return 0
+            }
+
+            OK=0
+            for INTENTO in 1 2 3 4 5 6; do
+              sleep 10
+              if smoke; then
+                OK=1
+                break
+              fi
+              echo "Smoke fallido, reintento $INTENTO"
+            done
+
+            echo "----- bucket de imágenes -----"
+            INIT=$(timeout 60 docker wait formio-minio-init 2>/dev/null || echo "sin-respuesta")
+            docker logs --tail 20 formio-minio-init 2>&1 || true
+            if [ "$INIT" != "0" ]; then
+              echo "AVISO: formio-minio-init terminó con '$INIT'. La API reintenta crear el bucket al arrancar y al importar ejercicios."
+            fi
+
+            if [ "$OK" -eq 1 ]; then
+              docker image prune -f >/dev/null
+              echo "Deploy correcto: $IMAGEN"
+              exit 0
+            fi
+
+            echo "----- estado -----"
+            docker compose ps
+            echo "----- últimos logs de formio-api -----"
+            docker logs --tail 80 formio-api 2>&1 || true
+
+            volver
+            exit 1

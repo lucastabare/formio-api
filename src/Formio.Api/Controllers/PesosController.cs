@@ -1,0 +1,26 @@
+using Formio.Api.Modelos;
+using Formio.Application.Funcionalidades.Balanza;
+using MediatR;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Formio.Api.Controllers;
+
+[Route("api/pesos")]
+public sealed class PesosController(ISender mediador) : FormioBaseController(mediador)
+{
+    [HttpPost]
+    public Task<IActionResult> Registrar(RegistrarPesoComando comando, CancellationToken ct) =>
+        Enviar(comando, ct, StatusCodes.Status201Created);
+
+    [HttpGet]
+    public Task<IActionResult> Historial([FromQuery] DateOnly? desde, [FromQuery] DateOnly? hasta, CancellationToken ct) =>
+        Enviar(new ObtenerHistorialPesosConsulta(desde, hasta), ct);
+
+    /// <summary>Edita un pesaje.</summary>
+    [HttpPut("{id:guid}")]
+    public Task<IActionResult> Modificar(Guid id, ModificarPesoCuerpo cuerpo, CancellationToken ct) =>
+        Enviar(new ModificarPesoComando(id, cuerpo.FechaHora, cuerpo.PesoKg, cuerpo.Nota), ct);
+
+    [HttpDelete("{id:guid}")]
+    public Task<IActionResult> Eliminar(Guid id, CancellationToken ct) => Enviar(new EliminarPesoComando(id), ct);
+}
