@@ -762,19 +762,36 @@ El contenedor `tallerya-ia` se conecta a `formio-net` en cada deploy (y en el ro
 ### Stack y estructura
 
 Flutter estable (3.38), Riverpod, go_router, dio, flutter_secure_storage, fl_chart, workmanager +
-flutter_local_notifications, cached_network_image. Tema oscuro único "Carbon & Crimson" centralizado en
-`lib/core/theme` (`FormioColors`, `Pillar`, `AppTheme.dark`); fuentes incluidas como assets (Space Grotesk,
-Inter, JetBrains Mono para los números), sin descargas en runtime.
+flutter_local_notifications (+ `timezone` para los avisos programados), cached_network_image, flutter_svg,
+material_symbols_icons, wakelock_plus. Tema oscuro único "Carbon & Crimson" centralizado en
+`lib/core/theme` (`FormioColors`, `Pillar`, `FormioIcons`, `AppTheme.dark`); fuentes incluidas como assets
+(Space Grotesk, Inter, JetBrains Mono para los números), sin descargas en runtime.
 
 ```
 lib/
 ├── core/        config (Env), network (dio, interceptor, ApiClient), storage (tokens), router, theme, widgets, utils
-└── features/    auth · dashboard · weight · meals · gym · account · coach · notifications
+└── features/    auth · dashboard · weight · meals · gym · treadmill · account · coach · notifications
                  cada una con data/ (repositorio sobre ApiClient) · domain/ (modelos e interfaces) · presentation/
 ```
 
-Navegación: AppBar con el logo y la campanita (badge de no leídas) en todas las pantallas, barra inferior con
-Inicio · Peso · Comidas · Gym · Cuenta y botón flotante "Coach" en todas las secciones.
+Navegación: AppBar con el wordmark "Formio" (SVG) y la campanita (badge de no leídas) en todas las pantallas,
+barra inferior con Inicio · Peso · Comidas · Gym · Cuenta y botón flotante "Coach" en todas las secciones.
+
+### Identidad visual
+
+- **Logo**: isotipo "F" (dos barras paralelas en diagonal, rojo metálico `#EF4444 → #B91C1C → #7F1D1D` a 135° con
+  brillo `#F87171`) y wordmark (isotipo + "Formio" en Space Grotesk bold, plata `#FAFAFA → #E4E4E7 → #A1A1AA`).
+  Son SVG vectoriales (`assets/brand/formio_isotipo.svg`, `formio_wordmark.svg`; el texto convertido a trazos, no
+  depende de la fuente instalada) generados por `tool/brand/generate_brand.py`, que además exporta los PNG:
+  `app_icon.png` (1024, fondo `#121215` redondeado), `app_icon_foreground.png` / `app_icon_background.png`
+  (adaptativo, isotipo dentro de la zona segura, fondo `#09090B`), `app_icon_monochrome.png` (Android 13+),
+  `splash*.png` (isotipo y "FORMIO" con glow rojo sobre `#09090B`) y el ícono chico de notificación
+  `res/drawable-*/ic_stat_formio.png` (silueta blanca sobre transparente, sin degradado).
+- Regenerar: `pip install resvg-py fonttools` → `python tool/brand/generate_brand.py` →
+  `dart run flutter_launcher_icons` → `dart run flutter_native_splash:create` (configurados en `pubspec.yaml`,
+  splash de Android 12+ incluido). `res/raw/keep.xml` evita que R8 descarte `ic_stat_formio`.
+- **Íconos**: un solo set, Material Symbols Rounded (`material_symbols_icons`); el tab activo va relleno y con el
+  color de su pilar (peso `#E4E4E7`, comidas `#F59E0B`, gym y cinta `#EF4444`).
 
 ### Configuración (sin secrets en el repo)
 
@@ -814,15 +831,18 @@ Sin esos valores la app compila pero el login avisa que falta configurarla.
 | Pantalla | Endpoints |
 |---|---|
 | Login | `POST /api/auth/login` · logout: `POST /api/auth/logout` |
-| Inicio | `GET /api/dashboard` (peso y diferencia vs ayer y vs hace 7 días calculadas con `tendencia30Dias`, anillo de kcal, rutina con "Empezar", racha, gráfico de 30 días) |
-| Peso | `GET/POST/DELETE /api/pesos` (gráfico con `diario[].pesoKg`, `mediaMovil7` y línea de `pesoObjetivoKg`; rangos 30/90/365 días). **Editar** un pesaje: `PUT /api/pesos/{id}` `{ fechaHora?, pesoKg, nota? }` (conserva el id; la app manda siempre `nota`, porque la API la reemplaza y `null` la borra) |
+| Inicio | `GET /api/dashboard` (peso y diferencia vs ayer y vs hace 7 días calculadas con `tendencia30Dias`, anillo de kcal, rutina con "Empezar", racha, gráfico de 30 días; card **"Cinta en la daily"** con `cinta` (objetivo de hoy: minutos, velocidad, inclinación; minutos hechos) y botón "Empezar", solo si `cinta.tieneCinta`) |
+| Peso | Card de progreso y gráfico de descenso con `GET /api/pesos/progreso?desde&hasta`: inicial → actual → objetivo, kg bajados, barra de `progresoObjetivoPct`, `ritmoSemanalKg`, `fechaEstimadaObjetivo`; serie con `pesoKg` (puntos), `mediaMovil7`, línea punteada del objetivo y marca del peso inicial. Filtros 1M (`desde` = hoy − 29), 3M (hoy − 89) y Todo (sin `desde`: arranca en el peso inicial). Historial: `GET/POST/DELETE /api/pesos` (mismo rango). **Editar** un pesaje: `PUT /api/pesos/{id}` `{ fechaHora?, pesoKg, nota? }` (conserva el id; la app manda siempre `nota`, porque la API la reemplaza y `null` la borra) |
 | Peso › Mediciones | `GET/POST/DELETE /api/mediciones` (cintura y cuello obligatorios; muestra `porcentajeGrasa`) |
 | Comidas | `GET /api/comidas?fecha`, `GET /api/comidas/resumen?fecha`, `DELETE` de comida e ítem; navegación entre días (no futuros) |
+| Comidas › Historial | `GET /api/comidas/historial?desde&hasta` con filtros 7D y 30D (hasta = hoy): barras de `kcalConsumidas` por día (ámbar), línea de `kcalObjetivo` y barras más chicas de `kcalQuemadas.total` (rojo). Abajo `promedio.kcalConsumidas` ("en `diasConRegistro` días con registro"), días dentro del objetivo (con registro y `balanceKcal` ≤ 0), quemadas y balance promedio |
 | Agregar comida | catálogo `GET /api/alimentos?buscar` o texto libre `POST /api/comidas/estimar` → revisar/editar → `POST /api/comidas` (o `POST /api/comidas/{id}/items` para sumar a una existente) |
 | Gym | `GET /api/plan` (404 → ofrece `POST /api/plan/generar`), `GET /api/gym/plan-semanal` (la semana actual de lunes a domingo en una llamada), `GET /api/plan/rutina-del-dia` (solo hoy: card "Empezar" y sesión), `GET /api/entrenamientos/racha`, `GET /api/entrenamientos?desde&hasta` |
 | Sesión activa | `POST /api/entrenamientos` → `POST /api/entrenamientos/{id}/series` → `POST /api/entrenamientos/{id}/finalizar`; si la rutina del día trae `sesionId` la retoma con `GET /api/entrenamientos/{id}`. Imágenes, instrucciones con `GET /api/ejercicios/{id}`; temporizador de descanso con `descansoSeg` |
+| Gym › Cinta | `GET /api/cinta/hoy` (semana N, días completos de 3, objetivo del nivel, "Empezar"), `GET /api/cinta/historial` (últimas 12 semanas: totales, semanas con nivel y sesiones) |
+| Sesión de cinta | `GET /api/cinta/hoy` (velocidad e inclinación sugeridas: el medio del rango del nivel) → `POST /api/cinta/sesiones`. Ver "Cinta: sesión" |
 | Progreso por ejercicio | `GET /api/ejercicios/{id}/historial` (mejor peso, volumen) |
-| Cuenta | `GET/PUT /api/perfil`, `GET/PUT /api/perfil/alimentos-no-consumidos`, `GET /api/logros`, racha, `GET /api/pesos` (el mismo rango que la pestaña Peso) y `GET /api/mediciones` para los gráficos de peso, medidas y cargas |
+| Cuenta | `GET/PUT /api/perfil` (incluye la daily: `tieneCinta`, `diasDaily`, `horaDaily`), `PUT /api/perfil/peso-inicial` (editar peso inicial y su fecha, o volver al primer pesaje con `pesoKg: null`; muestra `calculados.origenPesoInicial`), `GET/PUT /api/perfil/alimentos-no-consumidos`, `GET /api/logros`, racha, `GET /api/pesos` (el mismo rango que la pestaña Peso) y `GET /api/mediciones` para los gráficos de peso, medidas y cargas |
 | Coach | `POST /api/coach/mensaje`, `GET /api/coach/conversaciones`, `GET /api/coach/conversaciones/{id}` (abre la última) |
 | Campanita | `GET /api/notificaciones/no-leidas/cantidad` (cada 2 min y al volver a primer plano), `GET /api/notificaciones`, `POST /api/notificaciones/{id}/leida`, `POST /api/notificaciones/leer-todas` |
 
@@ -854,6 +874,20 @@ La card sale **solo** del campo `receta` de `data` en `POST /api/coach/mensaje` 
 kcalAprox, proteinaAprox }` (ver sección 10). Si viene `null`, vacío o sin ingredientes ni pasos, el mensaje se
 muestra solo como texto: la app no busca recetas dentro del texto.
 
+### Cinta: sesión
+
+- Pantalla `/cinta/sesion`: cronómetro grande (JetBrains Mono), velocidad (±0,1 km/h, 0,5–4,5) e inclinación
+  (±0,5 %, 0–15) editables mientras camina, kcal estimadas en vivo con la ecuación ACSM de la sección 4 y el peso
+  actual del perfil, pausa y **"Terminar"**, que confirma y guarda. La pantalla no se apaga durante la sesión
+  (`wakelock_plus`, se libera al salir). Salir sin guardar pide confirmación.
+- La API guarda **una** velocidad e inclinación por sesión. Si se cambiaron durante la caminata, la app manda
+  v̄ = promedio de la velocidad ponderado por tiempo, y la inclinación g = promedio ponderado de (v·g) / v̄. Como
+  ACSM es lineal en v y en v·g, las `kcalEstimadas` que recalcula la API coinciden con las que se vieron en vivo
+  (salvo el redondeo de los minutos). `minutos` va entero (redondeado, mínimo 1; menos de 1 minuto no se guarda),
+  `fechaHoraInicio` = cuando se tocó "Empezar".
+- 409 `SIN_PESO` → "Cargá tu peso primero". Al guardar se refrescan cinta, dashboard (kcal quemadas, racha de
+  actividad), historial de calorías y campanita.
+
 ### Notificaciones (segundo plano)
 
 - Primer inicio: pide el permiso `POST_NOTIFICATIONS` de Android 13+ una sola vez.
@@ -861,11 +895,24 @@ muestra solo como texto: la app no busca recetas dentro del texto.
   Hace `GET /api/recordatorios/pendientes`, muestra una notificación local por cada uno que todavía no mostró
   (guarda los últimos 100 ids, así no duplica si el `entregado` falla) y llama a `POST /api/recordatorios/{id}/entregado`.
   Sin sesión o sin configuración no hace nada.
-- Canal `formio_recordatorios` ("Recordatorios", importancia alta). Tocar la notificación abre la pantalla:
-  `peso` → Peso, `gym` → Gym, `comidas` → Comidas (otro tipo → lista de notificaciones), también con la app
-  cerrada (espera a restaurar la sesión y después navega).
-- Tipos agregados por la API en la fase 9: `cinta` y `cintaSeguimiento`. Hasta que la app los mapee a la pantalla
-  de cinta, caen en "otro tipo" (lista de notificaciones).
+- Canal `formio_recordatorios` ("Recordatorios", importancia alta), ícono chico `ic_stat_formio`. Tocar la
+  notificación abre la pantalla: `peso` → Peso, `gym` → Gym, `comidas` → Comidas, `cinta` y `cintaSeguimiento` →
+  sesión de cinta (`/cinta/sesion`); otro tipo → lista de notificaciones. También con la app cerrada (espera a
+  restaurar la sesión y después navega).
+- **Aviso de la cinta a horario (local).** El worker de 15 min puede llegar tarde, así que el aviso previo a la
+  daily lo programa la app con `zonedSchedule`: `HoraDaily` − 5 min, en cada día de `diasDaily`, zona
+  `America/Argentina/Cordoba`, repetición semanal (`dayOfWeekAndTime`), ids fijos 7301–7307 (lunes–domingo).
+  Si la daily es antes de las 00:05, el aviso cae el día anterior. Sin cinta o sin días se cancelan.
+  - Modo `exactAllowWhileIdle` si hay permiso de alarmas exactas (`SCHEDULE_EXACT_ALARM`). En Android 14+ viene
+    denegado: la app lo pide (abre el ajuste del sistema) la primera vez y cada vez que se cambia la daily; si no
+    lo dan, programa `inexactAllowWhileIdle` (puede llegar unos minutos tarde).
+  - Se reprograma al abrir la app y al volver a primer plano (toma cambios del permiso o del perfil), y al guardar
+    en Cuenta un cambio de horario, días o cinta. Al cerrar sesión se cancela. Después de reiniciar el teléfono o
+    actualizar la app los vuelve a programar el receiver del plugin (`ScheduledNotificationBootReceiver`).
+  - Texto fijo ("En 5 minutos arranca la daily: subite a la cinta.") y sale aunque ya se haya caminado ese día,
+    porque se programa de antemano sin consultar la API.
+  - Para no duplicarlo, el polling **no muestra** el tipo `cinta` (igual lo marca `entregado`); `cintaSeguimiento`
+    sí se muestra por polling, porque depende de si ya se caminó.
 - Android puede demorar los trabajos periódicos en Doze o con ahorro de batería: los 15 min son un mínimo.
 
 ### Desarrollo
