@@ -18,7 +18,10 @@ public sealed record ActualizarPerfilComando(
     IReadOnlyList<DiaSemana> DiasGym,
     TimeOnly HoraGym,
     DiaSemana? DiaCardio,
-    TimeOnly HoraLimitePeso) : IRequest<Result<PerfilDto>>;
+    TimeOnly HoraLimitePeso,
+    TimeOnly? HoraDaily = null,
+    IReadOnlyList<DiaSemana>? DiasDaily = null,
+    bool? TieneCinta = null) : IRequest<Result<PerfilDto>>;
 
 public sealed class ActualizarPerfilValidador : AbstractValidator<ActualizarPerfilComando>
 {
@@ -37,6 +40,11 @@ public sealed class ActualizarPerfilValidador : AbstractValidator<ActualizarPerf
         RuleFor(x => x.DiaCardio)
             .Must((x, dia) => dia is null || x.DiasGym is null || !x.DiasGym.Contains(dia.Value))
             .WithMessage("El día de cardio no puede ser un día de gym.");
+        RuleForEach(x => x.DiasDaily).IsInEnum();
+        RuleFor(x => x.DiasDaily)
+            .Must(d => d!.Distinct().Count() == d!.Count)
+            .When(x => x.DiasDaily is not null)
+            .WithMessage("Hay días de daily repetidos.");
     }
 }
 
@@ -61,7 +69,10 @@ public sealed class ActualizarPerfilHandler(IFormioDbContext db, ISender mediado
             request.DiasGym.Select(d => d.ADayOfWeek()).ToList(),
             request.HoraGym,
             request.DiaCardio?.ADayOfWeek(),
-            request.HoraLimitePeso));
+            request.HoraLimitePeso,
+            request.HoraDaily,
+            request.DiasDaily?.Select(d => d.ADayOfWeek()).ToList(),
+            request.TieneCinta));
 
         await db.SaveChangesAsync(cancellationToken);
         return await mediador.Send(new ObtenerPerfilConsulta(), cancellationToken);

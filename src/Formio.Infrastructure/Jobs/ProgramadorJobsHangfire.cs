@@ -6,12 +6,14 @@ using Hangfire;
 
 namespace Formio.Infrastructure.Jobs;
 
-public sealed class ProgramadorJobsHangfire(IRecurringJobManager recurrentes, IBackgroundJobClient cola, IReloj reloj) : IProgramadorJobs
+public sealed class ProgramadorJobsHangfire(IRecurringJobManager recurrentes, IReloj reloj) : IProgramadorJobs
 {
     public const string JobRecordatoriosDia = "formio-recordatorios-dia";
     public const string JobVerificarPeso = "formio-verificar-peso";
     public const string JobVerificarGym = "formio-verificar-gym";
     public const string JobVerificarComidas = "formio-verificar-comidas";
+    public const string JobAvisoCinta = "formio-aviso-cinta";
+    public const string JobSeguimientoCinta = "formio-seguimiento-cinta";
 
     public void ProgramarRecordatorios(Perfil perfil)
     {
@@ -32,9 +34,34 @@ public sealed class ProgramadorJobsHangfire(IRecurringJobManager recurrentes, IB
         {
             recurrentes.AddOrUpdate<JobsFormio>(JobVerificarGym, j => j.VerificarRecordatorioAsync(TipoRecordatorio.Gym), cronGym, opciones);
         }
+
+        var cronAviso = CronCinta(perfil, TipoRecordatorio.Cinta);
+        var cronSeguimiento = CronCinta(perfil, TipoRecordatorio.CintaSeguimiento);
+        if (cronAviso is null || cronSeguimiento is null)
+        {
+            recurrentes.RemoveIfExists(JobAvisoCinta);
+            recurrentes.RemoveIfExists(JobSeguimientoCinta);
+        }
+        else
+        {
+            recurrentes.AddOrUpdate<JobsFormio>(JobAvisoCinta, j => j.VerificarRecordatorioAsync(TipoRecordatorio.Cinta), cronAviso, opciones);
+            recurrentes.AddOrUpdate<JobsFormio>(JobSeguimientoCinta,
+                j => j.VerificarRecordatorioAsync(TipoRecordatorio.CintaSeguimiento), cronSeguimiento, opciones);
+        }
     }
 
-    public string EncolarImportacionEjercicios() => cola.Enqueue<JobsFormio>(j => j.ImportarEjerciciosAsync());
+    /// <summary>Cron de los recordatorios de cinta, los días de daily. Null si no tiene cinta o no hay días.</summary>
+    public static string? CronCinta(Perfil perfil, TipoRecordatorio tipo)
+    {
+        var dias = perfil.DiasDaily;
+        if (!perfil.TieneCinta || dias.Count == 0)
+        {
+            return null;
+        }
+
+        var hora = ServicioRecordatorios.HoraDe(perfil, tipo);
+        return $"{hora.Minute} {hora.Hour} * * {string.Join(',', dias.Select(d => (int)d).Order())}";
+    }
 
     public static string CronDiario(TimeOnly hora) => $"{hora.Minute} {hora.Hour} * * *";
 

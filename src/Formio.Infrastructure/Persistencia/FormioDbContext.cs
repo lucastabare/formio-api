@@ -26,6 +26,7 @@ public sealed class FormioDbContext(DbContextOptions<FormioDbContext> options, I
     public DbSet<RutinaEjercicio> RutinaEjercicios => Set<RutinaEjercicio>();
     public DbSet<SesionEntrenamiento> SesionesEntrenamiento => Set<SesionEntrenamiento>();
     public DbSet<SerieEntrenamiento> SeriesEntrenamiento => Set<SerieEntrenamiento>();
+    public DbSet<SesionCinta> SesionesCinta => Set<SesionCinta>();
     public DbSet<Racha> Rachas => Set<Racha>();
     public DbSet<Recordatorio> Recordatorios => Set<Recordatorio>();
     public DbSet<Notificacion> Notificaciones => Set<Notificacion>();

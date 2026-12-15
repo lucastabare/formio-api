@@ -63,7 +63,9 @@ public enum TipoRecordatorio
 {
     Peso = 1,
     Gym = 2,
-    Comidas = 3
+    Comidas = 3,
+    Cinta = 4,
+    CintaSeguimiento = 5
 }
 
 public enum EstadoRecordatorio
@@ -86,6 +88,12 @@ public enum TipoLogro
     NuevoMinimo = 2
 }
 
+public enum OrigenPesoInicial
+{
+    Manual = 1,
+    PrimerPesaje = 2
+}
+
 public enum RolMensaje
 {
     Usuario = 1,
@@ -94,7 +102,8 @@ public enum RolMensaje
 
 public enum TipoRacha
 {
-    Gym = 1
+    Gym = 1,
+    Actividad = 2
 }
 
 public enum DiaSemana

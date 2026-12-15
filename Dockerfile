@@ -22,7 +22,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 1001 formio \
-    && useradd --system --uid 1001 --gid formio formio
+    && useradd --system --uid 1001 --gid formio formio \
+    && mkdir -p /app/keys \
+    && chown formio:formio /app/keys \
+    && chmod 700 /app/keys
 
 ARG FORMIO_COMMIT=desconocido
 

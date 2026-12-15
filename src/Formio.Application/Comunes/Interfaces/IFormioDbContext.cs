@@ -39,6 +39,8 @@ public interface IFormioDbContext
 
     DbSet<SerieEntrenamiento> SeriesEntrenamiento { get; }
 
+    DbSet<SesionCinta> SesionesCinta { get; }
+
     DbSet<Racha> Rachas { get; }
 
     DbSet<Recordatorio> Recordatorios { get; }

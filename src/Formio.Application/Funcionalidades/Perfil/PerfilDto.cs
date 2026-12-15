@@ -6,6 +6,8 @@ namespace Formio.Application.Funcionalidades.Perfil;
 public sealed record CalculadosPerfilDto(
     decimal? PesoActualKg,
     decimal? PesoInicialKg,
+    DateOnly? FechaPesoInicial,
+    OrigenPesoInicial? OrigenPesoInicial,
     decimal? PesoMinimoKg,
     decimal? Imc,
     string? CategoriaImc,
@@ -32,6 +34,11 @@ public sealed record PerfilDto(
     DiaSemana? DiaCardio,
     TimeOnly HoraLimitePeso,
     TimeOnly HoraRecordatorioComidas,
+    TimeOnly HoraDaily,
+    IReadOnlyList<DiaSemana> DiasDaily,
+    bool TieneCinta,
+    decimal? PesoInicialKg,
+    DateOnly? FechaPesoInicial,
     bool Completo,
     CalculadosPerfilDto Calculados);
 
@@ -49,8 +56,14 @@ public sealed class PerfilFila
     public int? DiaCardio { get; init; }
     public TimeOnly HoraLimitePeso { get; init; }
     public TimeOnly HoraRecordatorioComidas { get; init; }
+    public TimeOnly HoraDaily { get; init; } = Domain.Entidades.Perfil.HoraDailyDefault;
+    public string DiasDailyTexto { get; init; } = string.Empty;
+    public bool TieneCinta { get; init; }
+    public decimal? PesoInicialManualKg { get; init; }
+    public DateOnly? FechaPesoInicialManual { get; init; }
     public decimal? PesoActualKg { get; init; }
     public decimal? PesoInicialKg { get; init; }
+    public DateOnly? FechaPesoInicial { get; init; }
     public decimal? PesoMinimoKg { get; init; }
     public decimal? Imc { get; init; }
     public int? TmbKcal { get; init; }
@@ -66,7 +79,8 @@ public sealed class PerfilFila
     public const string Sql = """
         SELECT `Id`, `Edad`, `Sexo`, `AlturaCm`, `NivelActividad`, `PesoObjetivoKg`, `RitmoObjetivoKgSemana`,
                `DiasGymTexto`, `HoraGym`, `DiaCardio`, `HoraLimitePeso`, `HoraRecordatorioComidas`,
-               `PesoActualKg`, `PesoInicialKg`, `PesoMinimoKg`, `Imc`, `TmbKcal`, `TdeeKcal`, `KcalObjetivo`,
+               `HoraDaily`, `DiasDailyTexto`, `TieneCinta`, `PesoInicialManualKg`, `FechaPesoInicialManual`,
+               `PesoActualKg`, `PesoInicialKg`, `FechaPesoInicial`, `PesoMinimoKg`, `Imc`, `TmbKcal`, `TdeeKcal`, `KcalObjetivo`,
                `ProteinaObjetivoG`, `PorcentajeGrasa`, `KgBajados`, `KgParaObjetivo`, `ProgresoObjetivoPct`, `FechaCalculo`
         FROM `Perfiles`
         ORDER BY `Id`
@@ -86,10 +100,19 @@ public sealed class PerfilFila
         DiaCardio is null ? null : ((DayOfWeek)DiaCardio.Value).ADiaSemana(),
         HoraLimitePeso,
         HoraRecordatorioComidas,
+        HoraDaily,
+        Domain.Entidades.Perfil.Deserializar(DiasDailyTexto).Select(d => d.ADiaSemana()).ToList(),
+        TieneCinta,
+        PesoInicialManualKg,
+        PesoInicialManualKg is null ? null : FechaPesoInicialManual,
         Edad is not null && Sexo is not null && AlturaCm is not null,
         new CalculadosPerfilDto(
-            PesoActualKg, PesoInicialKg, PesoMinimoKg, Imc,
+            PesoActualKg, PesoInicialKg, PesoInicialKg is null ? null : FechaPesoInicial, OrigenPesoInicial, PesoMinimoKg, Imc,
             Imc is null ? null : CalculadoraMetabolica.CategoriaImc(Imc.Value),
             TmbKcal, TdeeKcal, KcalObjetivo, ProteinaObjetivoG, PorcentajeGrasa,
             KgBajados, KgParaObjetivo, ProgresoObjetivoPct, FechaCalculo));
+
+    public OrigenPesoInicial? OrigenPesoInicial => PesoInicialManualKg is not null
+        ? Domain.Enums.OrigenPesoInicial.Manual
+        : PesoInicialKg is null ? null : Domain.Enums.OrigenPesoInicial.PrimerPesaje;
 }

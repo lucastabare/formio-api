@@ -13,6 +13,10 @@ public sealed class PerfilController(ISender mediador) : FormioBaseController(me
     [HttpPut]
     public Task<IActionResult> Actualizar(ActualizarPerfilComando comando, CancellationToken ct) => Enviar(comando, ct);
 
+    /// <summary>Peso de partida manual; <c>pesoKg: null</c> vuelve a tomar el primer pesaje.</summary>
+    [HttpPut("peso-inicial")]
+    public Task<IActionResult> DefinirPesoInicial(DefinirPesoInicialComando comando, CancellationToken ct) => Enviar(comando, ct);
+
     [HttpGet("alimentos-no-consumidos")]
     public Task<IActionResult> AlimentosNoConsumidos(CancellationToken ct) => Enviar(new ObtenerAlimentosNoConsumidosConsulta(), ct);
 

@@ -21,7 +21,7 @@ public sealed class ClienteTallerYaIaTests
 {
     private const string Clave = "clave-del-cliente-formio-de-32-caracteres";
 
-    private sealed class ServidorFalso(HttpStatusCode estado, string respuesta) : HttpMessageHandler
+    private sealed class ServidorFalso(HttpStatusCode estado, string respuesta, int? retryAfterSeg = null) : HttpMessageHandler
     {
         public HttpRequestMessage? Pedido { get; private set; }
 
@@ -31,13 +31,19 @@ public sealed class ClienteTallerYaIaTests
         {
             Pedido = request;
             Cuerpo = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
-            return new HttpResponseMessage(estado) { Content = new StringContent(respuesta, Encoding.UTF8, "application/json") };
+            var mensaje = new HttpResponseMessage(estado) { Content = new StringContent(respuesta, Encoding.UTF8, "application/json") };
+            if (retryAfterSeg is { } segundos)
+            {
+                mensaje.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(segundos));
+            }
+
+            return mensaje;
         }
     }
 
-    private static (ClienteTallerYaIa Cliente, ServidorFalso Servidor) Crear(string respuesta, HttpStatusCode estado = HttpStatusCode.OK)
+    private static (ClienteTallerYaIa Cliente, ServidorFalso Servidor) Crear(string respuesta, HttpStatusCode estado = HttpStatusCode.OK, int? retryAfterSeg = null)
     {
-        var servidor = new ServidorFalso(estado, respuesta);
+        var servidor = new ServidorFalso(estado, respuesta, retryAfterSeg);
         var http = new HttpClient(servidor) { BaseAddress = new Uri("http://tallerya-ia:8000/") };
         var opciones = new OpcionesIa { Url = "http://tallerya-ia:8000", ApiKey = Clave };
         return (new ClienteTallerYaIa(http, opciones, NullLogger<ClienteTallerYaIa>.Instance), servidor);
@@ -139,9 +145,34 @@ public sealed class ClienteTallerYaIaTests
     {
         var (cliente, servidor) = Crear("""{ "traducciones": ["Sentate en la máquina."] }""");
 
-        (await cliente.TraducirAsync(["Sit on the machine."], CancellationToken.None)).Valor().Should().Equal("Sentate en la máquina.");
+        var traduccion = await cliente.TraducirAsync(["Sit on the machine."], CancellationToken.None);
+
+        traduccion.Estado.Should().Be(EstadoTraduccionIa.Ok);
+        traduccion.Traducciones.Should().Equal("Sentate en la máquina.");
         servidor.Pedido!.RequestUri!.AbsolutePath.Should().Be("/v1/formio/traducir");
         servidor.Cuerpo!["idioma"]!.GetValue<string>().Should().Be("es-AR");
+    }
+
+    [Fact]
+    public async Task Traducir_con_429_por_minuto_devuelve_el_Retry_After()
+    {
+        var (cliente, _) = Crear("""{ "codigo": "IA_LIMITE_MINUTO", "mensaje": "Esperá." }""", HttpStatusCode.TooManyRequests, retryAfterSeg: 37);
+
+        var traduccion = await cliente.TraducirAsync(["Hi"], CancellationToken.None);
+
+        traduccion.Should().BeEquivalentTo(new { Estado = EstadoTraduccionIa.LimitePorMinuto, ReintentarEn = (TimeSpan?)TimeSpan.FromSeconds(37) });
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, """{ "codigo": "IA_LIMITE_MENSUAL", "mensaje": "..." }""", EstadoTraduccionIa.CupoMensualAgotado)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, """{ "codigo": "IA_NO_DISPONIBLE", "mensaje": "..." }""", EstadoTraduccionIa.NoDisponible)]
+    [InlineData(HttpStatusCode.BadGateway, """{ "codigo": "IA_RESPUESTA_INVALIDA", "mensaje": "..." }""", EstadoTraduccionIa.NoDisponible)]
+    [InlineData(HttpStatusCode.Unauthorized, """{ "detail": "No autorizado" }""", EstadoTraduccionIa.Rechazado)]
+    public async Task Traducir_clasifica_los_errores_de_la_IA(HttpStatusCode estado, string cuerpo, EstadoTraduccionIa esperado)
+    {
+        var (cliente, _) = Crear(cuerpo, estado);
+
+        (await cliente.TraducirAsync(["Hi"], CancellationToken.None)).Estado.Should().Be(esperado);
     }
 
     [Theory]

@@ -6,5 +6,4 @@ public interface IProgramadorJobs
 {
     void ProgramarRecordatorios(Perfil perfil);
 
-    string EncolarImportacionEjercicios();
 }

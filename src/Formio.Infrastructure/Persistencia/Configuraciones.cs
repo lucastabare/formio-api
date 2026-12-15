@@ -58,6 +58,8 @@ internal sealed class PerfilConfig : IEntityTypeConfiguration<Perfil>
         b.Property(e => e.DiasGymTexto).HasMaxLength(20);
         b.Property(e => e.PesoActualKg).HasColumnType(Mapeo.Peso);
         b.Property(e => e.PesoInicialKg).HasColumnType(Mapeo.Peso);
+        b.Property(e => e.PesoInicialManualKg).HasColumnType(Mapeo.Peso);
+        b.Property(e => e.DiasDailyTexto).HasMaxLength(20);
         b.Property(e => e.PesoMinimoKg).HasColumnType(Mapeo.Peso);
         b.Property(e => e.Imc).HasColumnType("decimal(4,1)");
         b.Property(e => e.PorcentajeGrasa).HasColumnType("decimal(4,1)");
@@ -65,6 +67,7 @@ internal sealed class PerfilConfig : IEntityTypeConfiguration<Perfil>
         b.Property(e => e.KgParaObjetivo).HasColumnType(Mapeo.Peso);
         b.Property(e => e.ProgresoObjetivoPct).HasColumnType("decimal(4,1)");
         b.Ignore(e => e.DiasGym);
+        b.Ignore(e => e.DiasDaily);
         b.Ignore(e => e.EstaCompleto);
     }
 }
@@ -179,6 +182,23 @@ internal sealed class ResumenDiarioConfig : IEntityTypeConfiguration<ResumenDiar
         b.Property(e => e.ProteinaG).HasColumnType(Mapeo.Nutriente);
         b.Property(e => e.CarbohidratosG).HasColumnType(Mapeo.Nutriente);
         b.Property(e => e.GrasaG).HasColumnType(Mapeo.Nutriente);
+        b.Property(e => e.KcalQuemadasCinta).HasColumnType(Mapeo.Nutriente);
+        b.Property(e => e.KcalQuemadasGym).HasColumnType(Mapeo.Nutriente);
+        b.Ignore(e => e.KcalQuemadas);
+    }
+}
+
+internal sealed class SesionCintaConfig : IEntityTypeConfiguration<SesionCinta>
+{
+    public void Configure(EntityTypeBuilder<SesionCinta> b)
+    {
+        b.Base("SesionesCinta");
+        b.Property(e => e.VelocidadKmh).HasColumnType("decimal(3,1)");
+        b.Property(e => e.InclinacionPct).HasColumnType("decimal(3,1)");
+        b.Property(e => e.PesoKgUsado).HasColumnType(Mapeo.Peso);
+        b.Property(e => e.KcalEstimadas).HasColumnType("decimal(6,1)");
+        b.Property(e => e.Nota).HasMaxLength(500);
+        b.HasIndex(e => e.Fecha);
     }
 }
 

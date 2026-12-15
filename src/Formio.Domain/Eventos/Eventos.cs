@@ -14,6 +14,8 @@ public sealed record ComidaModificadaEvent(DateOnly Fecha) : IEventoDominio;
 
 public sealed record EntrenamientoCompletadoEvent(Guid SesionId, DateOnly Fecha) : IEventoDominio;
 
+public sealed record CintaRegistradaEvent(Guid SesionCintaId, DateOnly Fecha, decimal KcalEstimadas) : IEventoDominio;
+
 public sealed record MedicionRegistradaEvent(Guid MedicionId) : IEventoDominio;
 
 public sealed record PerfilActualizadoEvent(Guid PerfilId) : IEventoDominio;

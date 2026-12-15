@@ -8,6 +8,7 @@ using Formio.Infrastructure;
 using Formio.Infrastructure.Configuracion;
 using Formio.Infrastructure.Seguridad;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 
@@ -22,6 +23,20 @@ if (faltantes.Count > 0)
 builder.Services
     .AgregarApplication()
     .AgregarInfrastructure(builder.Configuration);
+
+// DataProtection: en el contenedor las keys van a /app/keys (volumen /opt/formio/keys del VPS) para que sobrevivan a
+// cada deploy. Sin directorio configurado (desarrollo) queda el default de ASP.NET.
+var directorioKeys = builder.Configuration["DataProtection:Directorio"];
+if (!string.IsNullOrWhiteSpace(directorioKeys))
+{
+    builder.Services.AddDataProtection()
+        .SetApplicationName("formio-api")
+        .PersistKeysToFileSystem(Directory.CreateDirectory(directorioKeys));
+
+    // En Linux no hay cifrado de keys en reposo sin un certificado; el directorio es del usuario del contenedor y
+    // tiene permisos 700 en el VPS. La API no usa cookies ni antiforgery: las keys no protegen datos de negocio.
+    builder.Logging.AddFilter("Microsoft.AspNetCore.DataProtection.KeyManagement.XmlKeyManager", LogLevel.Error);
+}
 
 builder.Services.AddControllers().AddJsonOptions(o => ConfiguracionJson.Aplicar(o.JsonSerializerOptions));
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(o => o.InvalidModelStateResponseFactory = contexto =>

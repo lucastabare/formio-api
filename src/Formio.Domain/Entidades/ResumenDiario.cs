@@ -22,6 +22,12 @@ public sealed class ResumenDiario
 
     public int? ProteinaObjetivoG { get; private set; }
 
+    public decimal KcalQuemadasCinta { get; private set; }
+
+    public decimal KcalQuemadasGym { get; private set; }
+
+    public decimal KcalQuemadas => KcalQuemadasCinta + KcalQuemadasGym;
+
     public DateTime FechaCalculo { get; private set; }
 
     public static ResumenDiario Crear(DateOnly fecha) => new() { Fecha = fecha };
@@ -36,6 +42,13 @@ public sealed class ResumenDiario
         CantidadComidas = cantidadComidas;
         KcalObjetivo = kcalObjetivo;
         ProteinaObjetivoG = proteinaObjetivoG;
+        FechaCalculo = ahora;
+    }
+
+    public void ActualizarActividad(decimal kcalCinta, decimal kcalGym, DateTime ahora)
+    {
+        KcalQuemadasCinta = Math.Round(kcalCinta, 2);
+        KcalQuemadasGym = Math.Round(kcalGym, 2);
         FechaCalculo = ahora;
     }
 }

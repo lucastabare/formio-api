@@ -42,6 +42,29 @@ public static class AnalizadorPesos
         return actual is null || anterior is null ? null : Math.Round(actual.Value - anterior.Value, 2);
     }
 
+    public const int DiasRitmo = 28;
+
+    /// <summary>
+    /// Ritmo real en kg/semana: pendiente de la regresión lineal de los pesos diarios de los últimos 28 días (hasta
+    /// <paramref name="hoy"/>), × 7. Null con menos de 2 días o si entre el primero y el último hay menos de 7 días.
+    /// </summary>
+    public static decimal? RitmoSemanal(IReadOnlyList<PesoDiario> diarios, DateOnly hoy)
+    {
+        var desde = hoy.AddDays(-(DiasRitmo - 1));
+        var puntos = diarios.Where(d => d.Fecha >= desde && d.Fecha <= hoy).ToList();
+        if (puntos.Count < 2 || puntos[^1].Fecha.DayNumber - puntos[0].Fecha.DayNumber < VentanaDias)
+        {
+            return null;
+        }
+
+        var xs = puntos.Select(p => (decimal)(p.Fecha.DayNumber - desde.DayNumber)).ToList();
+        var mediaX = xs.Average();
+        var mediaY = puntos.Average(p => p.PesoKg);
+        var covarianza = puntos.Select((p, i) => (xs[i] - mediaX) * (p.PesoKg - mediaY)).Sum();
+        var varianza = xs.Sum(x => (x - mediaX) * (x - mediaX));
+        return Math.Round(covarianza / varianza * 7m, 2);
+    }
+
     public static ProgresoObjetivo Progreso(decimal? inicialKg, decimal? actualKg, decimal? objetivoKg)
     {
         if (actualKg is null)

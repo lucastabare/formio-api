@@ -85,7 +85,7 @@ public sealed class Entorno : IAsyncDisposable
             conexion = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
             conexion.Open();
             servicios.AddDbContext<FormioDbContext>(o => o
-                .UseSqlite(conexion)
+                .UseSqlite(conexion, b => b.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery))
                 .ReplaceService<IModelCustomizer, DecimalesParaSqlite>());
         }
         else
@@ -102,6 +102,9 @@ public sealed class Entorno : IAsyncDisposable
         servicios.AddSingleton(Ia);
         servicios.AddSingleton(Lectura);
         servicios.AddSingleton(Almacen);
+        servicios.AddSingleton(Espera);
+        servicios.AddSingleton(Importaciones);
+        servicios.AddSingleton(Catalogo);
         servicios.AddSingleton<IHasherPassword>(new HasherRapido());
         servicios.AddSingleton(new OpcionesJwt { Secreto = new string('k', 48) });
         servicios.AddSingleton<IGeneradorTokens, GeneradorTokensJwt>();
@@ -124,6 +127,12 @@ public sealed class Entorno : IAsyncDisposable
     public ILectura Lectura { get; } = Substitute.For<ILectura>();
 
     public IAlmacenObjetos Almacen { get; } = Substitute.For<IAlmacenObjetos>();
+
+    public IEspera Espera { get; } = Substitute.For<IEspera>();
+
+    public IImportacionesEjercicios Importaciones { get; } = Substitute.For<IImportacionesEjercicios>();
+
+    public IExerciseMediaProvider Catalogo { get; } = Substitute.For<IExerciseMediaProvider>();
 
     public async Task<TRespuesta> Enviar<TRespuesta>(IRequest<TRespuesta> solicitud)
     {

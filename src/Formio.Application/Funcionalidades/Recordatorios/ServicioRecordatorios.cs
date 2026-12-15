@@ -1,5 +1,6 @@
 using Formio.Application.Comunes;
 using Formio.Application.Comunes.Interfaces;
+using Formio.Application.Funcionalidades.Cinta;
 using Formio.Application.Funcionalidades.Plan;
 using Formio.Domain.Entidades;
 using Formio.Domain.Enums;
@@ -7,19 +8,30 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Formio.Application.Funcionalidades.Recordatorios;
 
-public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, ServicioRutinaDelDia rutinas)
+public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, ServicioRutinaDelDia rutinas, ServicioCinta cinta)
 {
     public const int HorasDespuesDelGym = 2;
+    public const int MinutosAntesDeLaDaily = 5;
+    public const int HorasDespuesDeLaDaily = 2;
 
     public static TimeOnly HoraDe(Domain.Entidades.Perfil perfil, TipoRecordatorio tipo) => tipo switch
     {
         TipoRecordatorio.Peso => perfil.HoraLimitePeso,
         TipoRecordatorio.Gym => HoraVerificacionGym(perfil.HoraGym),
+        TipoRecordatorio.Cinta => HoraAvisoCinta(perfil.HoraDaily),
+        TipoRecordatorio.CintaSeguimiento => MasHoras(perfil.HoraDaily, HorasDespuesDeLaDaily),
         _ => perfil.HoraRecordatorioComidas
     };
 
-    public static TimeOnly HoraVerificacionGym(TimeOnly horaGym) =>
-        horaGym.Hour + HorasDespuesDelGym >= 24 ? new TimeOnly(23, 59) : horaGym.AddHours(HorasDespuesDelGym);
+    public static TimeOnly HoraVerificacionGym(TimeOnly horaGym) => MasHoras(horaGym, HorasDespuesDelGym);
+
+    /// <summary>5 minutos antes de la daily, sin pasar al día anterior.</summary>
+    public static TimeOnly HoraAvisoCinta(TimeOnly horaDaily) =>
+        horaDaily.ToTimeSpan() < TimeSpan.FromMinutes(MinutosAntesDeLaDaily) ? TimeOnly.MinValue : horaDaily.AddMinutes(-MinutosAntesDeLaDaily);
+
+    /// <summary>Suma horas sin pasar al día siguiente (tope 23:59).</summary>
+    private static TimeOnly MasHoras(TimeOnly hora, int horas) =>
+        hora.Hour + horas >= 24 ? new TimeOnly(23, 59) : hora.AddHours(horas);
 
     public async Task<Recordatorio> ObtenerOCrearAsync(DateOnly fecha, TipoRecordatorio tipo, Domain.Entidades.Perfil perfil, CancellationToken ct)
     {
@@ -69,6 +81,12 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
             await ObtenerOCrearAsync(fecha, TipoRecordatorio.Gym, perfil, ct);
         }
 
+        if (perfil.EsDiaDaily(fecha))
+        {
+            await ObtenerOCrearAsync(fecha, TipoRecordatorio.Cinta, perfil, ct);
+            await ObtenerOCrearAsync(fecha, TipoRecordatorio.CintaSeguimiento, perfil, ct);
+        }
+
         await db.SaveChangesAsync(ct);
     }
 
@@ -86,6 +104,11 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
             return false;
         }
 
+        if (tipo is TipoRecordatorio.Cinta or TipoRecordatorio.CintaSeguimiento && !perfil.EsDiaDaily(hoy))
+        {
+            return false;
+        }
+
         var recordatorio = await ObtenerOCrearAsync(hoy, tipo, perfil, ct);
         if (recordatorio.Estado != EstadoRecordatorio.Pendiente)
         {
@@ -97,6 +120,8 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
         {
             TipoRecordatorio.Peso => await VerificarPesoAsync(hoy, ct),
             TipoRecordatorio.Gym => await VerificarGymAsync(hoy, ct),
+            TipoRecordatorio.Cinta => await AvisoCintaAsync(hoy, ct),
+            TipoRecordatorio.CintaSeguimiento => await SeguimientoCintaAsync(hoy, ct),
             _ => await VerificarComidasAsync(hoy, ct)
         };
 
@@ -126,6 +151,20 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
         var dia = await rutinas.ResolverAsync(hoy, ct);
         var detalle = dia.Rutina is null ? string.Empty : $"Rutina {dia.Rutina.Codigo}: {dia.Rutina.Nombre}. ";
         return (completo, "Hoy tocaba gym", $"{detalle}Si ya entrenaste, finalizá la sesión en la app.");
+    }
+
+    private async Task<(bool, string, string)> AvisoCintaAsync(DateOnly hoy, CancellationToken ct)
+    {
+        var hecha = await db.SesionesCinta.AnyAsync(s => s.Fecha == hoy, ct);
+        var estado = await cinta.EstadoAsync(hoy, ct);
+        return (hecha, "En 5 min arranca la daily: subite a la cinta", $"Objetivo de hoy: {ServicioCinta.Describir(estado.Objetivo)}.");
+    }
+
+    private async Task<(bool, string, string)> SeguimientoCintaAsync(DateOnly hoy, CancellationToken ct)
+    {
+        var hecha = await db.SesionesCinta.AnyAsync(s => s.Fecha == hoy, ct);
+        return (hecha, "¿Caminaste en la daily?",
+            "Todavía no registraste la cinta de hoy. Si caminaste, cargala; si no, no pasa nada: mañana seguimos.");
     }
 
     private async Task<(bool, string, string)> VerificarComidasAsync(DateOnly hoy, CancellationToken ct)

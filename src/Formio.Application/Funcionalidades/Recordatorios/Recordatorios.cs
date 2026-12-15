@@ -70,6 +70,7 @@ public sealed class GenerarRecordatoriosDelDiaHandler(ServicioRecordatorios reco
     {
         await recordatorios.GenerarDelDiaAsync(reloj.Hoy, cancellationToken);
         await racha.RecalcularAsync(cancellationToken);
+        await racha.RecalcularActividadAsync(cancellationToken);
         return Result.Exito();
     }
 }

@@ -28,7 +28,21 @@ public sealed class EjerciciosController(ISender mediador) : FormioBaseControlle
 [Route("api/admin/ejercicios")]
 public sealed class AdminEjerciciosController(ISender mediador) : FormioBaseController(mediador)
 {
+    /// <summary>
+    /// Encola la importación de free-exercise-db (Hangfire) y devuelve el id del job. Si ya hay una en curso devuelve
+    /// esa (<c>yaEnCurso: true</c>); <c>?forzar=true</c> encola otra igual.
+    /// </summary>
     [HttpPost("importar")]
-    public Task<IActionResult> Importar(CancellationToken ct) =>
-        Enviar(new EncolarImportacionEjerciciosComando(), ct, StatusCodes.Status202Accepted);
+    public Task<IActionResult> Importar([FromQuery] bool forzar, CancellationToken ct) =>
+        Enviar(new EncolarImportacionEjerciciosComando(forzar), ct, StatusCodes.Status202Accepted);
+
+    /// <summary>Estado y progreso de la última importación.</summary>
+    [HttpGet("importar/ultima")]
+    public Task<IActionResult> UltimaImportacion(CancellationToken ct) =>
+        Enviar(new ObtenerImportacionEjerciciosConsulta(null), ct);
+
+    /// <summary>Estado y progreso de una importación.</summary>
+    [HttpGet("importar/{jobId}")]
+    public Task<IActionResult> Importacion(string jobId, CancellationToken ct) =>
+        Enviar(new ObtenerImportacionEjerciciosConsulta(jobId), ct);
 }

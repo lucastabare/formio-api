@@ -26,6 +26,10 @@ public sealed class ComidasController(ISender mediador) : FormioBaseController(m
     [HttpPost("estimar")]
     public Task<IActionResult> Estimar(EstimarComidaComando comando, CancellationToken ct) => Enviar(comando, ct);
 
+    [HttpGet("historial")]
+    public Task<IActionResult> Historial([FromQuery] DateOnly? desde, [FromQuery] DateOnly? hasta, CancellationToken ct) =>
+        Enviar(new HistorialCaloriasConsulta(desde, hasta), ct);
+
     [HttpGet("resumen")]
     public Task<IActionResult> Resumen([FromQuery] DateOnly? fecha, CancellationToken ct) => Enviar(new ResumenDiaConsulta(fecha), ct);
 }

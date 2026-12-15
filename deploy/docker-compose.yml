@@ -15,6 +15,9 @@ services:
       TZ: America/Argentina/Cordoba
     ports:
       - "127.0.0.1:5090:8080"
+    volumes:
+      # Keys de DataProtection: sobreviven a cada deploy (el deploy crea la carpeta con dueño uid 1001 y permisos 700).
+      - /opt/formio/keys:/app/keys
     depends_on:
       formio-minio:
         condition: service_healthy

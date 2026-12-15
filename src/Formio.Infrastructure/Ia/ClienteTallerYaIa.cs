@@ -106,15 +106,55 @@ public sealed class ClienteTallerYaIa(HttpClient http, OpcionesIa opciones, ILog
         return items;
     }
 
-    public async Task<Result<IReadOnlyList<string>>> TraducirAsync(IReadOnlyList<string> textos, CancellationToken ct)
+    public const string LimiteMensual = "IA_LIMITE_MENSUAL";
+
+    public async Task<TraduccionIa> TraducirAsync(IReadOnlyList<string> textos, CancellationToken ct)
     {
-        var respuesta = await EnviarAsync<RespuestaTraducir>(RutaTraducir, new { textos, idioma = Idioma }, ct);
-        if (respuesta.EsFallido)
+        if (!EstaConfigurado)
         {
-            return respuesta.Error;
+            return TraduccionIa.Falla(EstadoTraduccionIa.Rechazado, "La IA no está configurada.");
         }
 
-        return Result.Exito<IReadOnlyList<string>>(respuesta.Value.Traducciones ?? []);
+        try
+        {
+            using var mensaje = Pedido(RutaTraducir, new { textos, idioma = Idioma });
+            using var respuesta = await http.SendAsync(mensaje, ct);
+            if (respuesta.IsSuccessStatusCode)
+            {
+                var cuerpo = await respuesta.Content.ReadFromJsonAsync<RespuestaTraducir>(Json, ct);
+                return cuerpo?.Traducciones is { } traducciones
+                    ? TraduccionIa.Exito(traducciones)
+                    : TraduccionIa.Falla(EstadoTraduccionIa.NoDisponible, "La IA devolvió una respuesta vacía.");
+            }
+
+            var codigo = await LeerErrorAsync(respuesta, ct);
+            var estado = (int)respuesta.StatusCode;
+            var detalle = $"{estado} {codigo}".Trim();
+            return estado switch
+            {
+                429 when codigo == LimiteMensual => TraduccionIa.Falla(EstadoTraduccionIa.CupoMensualAgotado, detalle),
+                429 => TraduccionIa.Falla(EstadoTraduccionIa.LimitePorMinuto, detalle, ReintentarEn(respuesta)),
+                408 or >= 500 => TraduccionIa.Falla(EstadoTraduccionIa.NoDisponible, detalle),
+                _ => TraduccionIa.Falla(EstadoTraduccionIa.Rechazado, detalle)
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException && !ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "No se pudo llamar a taller-ya-ia en {Ruta}", RutaTraducir);
+            return TraduccionIa.Falla(EstadoTraduccionIa.NoDisponible, ex.GetType().Name);
+        }
+    }
+
+    /// <summary><c>Retry-After</c> en segundos o como fecha HTTP.</summary>
+    private static TimeSpan? ReintentarEn(HttpResponseMessage respuesta)
+    {
+        var reintentar = respuesta.Headers.RetryAfter;
+        if (reintentar?.Delta is { } delta)
+        {
+            return delta;
+        }
+
+        return reintentar?.Date is { } fecha ? fecha - DateTimeOffset.UtcNow : null;
     }
 
     private async Task<Result<T>> EnviarAsync<T>(string ruta, object cuerpo, CancellationToken ct) where T : class
@@ -126,9 +166,7 @@ public sealed class ClienteTallerYaIa(HttpClient http, OpcionesIa opciones, ILog
 
         try
         {
-            using var mensaje = new HttpRequestMessage(HttpMethod.Post, ruta) { Content = JsonContent.Create(cuerpo, options: Json) };
-            mensaje.Headers.Add(HeaderToken, opciones.ApiKey);
-            mensaje.Headers.Add(HeaderTrace, Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N"));
+            using var mensaje = Pedido(ruta, cuerpo);
             using var respuesta = await http.SendAsync(mensaje, ct);
             if (!respuesta.IsSuccessStatusCode)
             {
@@ -145,6 +183,14 @@ public sealed class ClienteTallerYaIa(HttpClient http, OpcionesIa opciones, ILog
             logger.LogWarning(ex, "No se pudo llamar a taller-ya-ia en {Ruta}", ruta);
             return NoDisponible("La IA no respondió.");
         }
+    }
+
+    private HttpRequestMessage Pedido(string ruta, object cuerpo)
+    {
+        var mensaje = new HttpRequestMessage(HttpMethod.Post, ruta) { Content = JsonContent.Create(cuerpo, options: Json) };
+        mensaje.Headers.Add(HeaderToken, opciones.ApiKey);
+        mensaje.Headers.Add(HeaderTrace, Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N"));
+        return mensaje;
     }
 
     /// <summary>Errores de la IA: <c>{ codigo, mensaje }</c> o <c>{ detail }</c>. Solo para el log.</summary>

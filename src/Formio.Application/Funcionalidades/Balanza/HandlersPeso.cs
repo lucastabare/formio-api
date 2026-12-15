@@ -24,7 +24,7 @@ public sealed class MarcarRecordatorioPesoCumplidoHandler(ServicioRecordatorios 
             : recordatorios.CumplirAsync(notification.Fecha, TipoRecordatorio.Peso, cancellationToken);
 }
 
-public sealed class RecalcularProgresoObjetivoHandler(IFormioDbContext db, IReloj reloj)
+public sealed class RecalcularProgresoObjetivoHandler(IFormioDbContext db, ServicioPesosPerfil pesos)
     : INotificationHandler<PesoRegistradoEvent>, INotificationHandler<PesoModificadoEvent>, INotificationHandler<PesoEliminadoEvent>
 {
     public Task Handle(PesoRegistradoEvent notification, CancellationToken cancellationToken) => RecalcularAsync(cancellationToken);
@@ -41,13 +41,7 @@ public sealed class RecalcularProgresoObjetivoHandler(IFormioDbContext db, IRelo
             return;
         }
 
-        var pesajes = db.Pesajes.AsNoTracking();
-        var actual = await pesajes.OrderByDescending(p => p.FechaHora).Select(p => (decimal?)p.PesoKg).FirstOrDefaultAsync(ct);
-        var inicial = await pesajes.OrderBy(p => p.FechaHora).Select(p => (decimal?)p.PesoKg).FirstOrDefaultAsync(ct);
-        var minimo = await pesajes.MinAsync(p => (decimal?)p.PesoKg, ct);
-
-        perfil.ActualizarPesos(actual, inicial, minimo, reloj.Ahora);
-        await ObjetivosDelDia.ActualizarAsync(db, perfil, reloj, ct);
+        await pesos.ActualizarAsync(perfil, ct);
         await db.SaveChangesAsync(ct);
     }
 }
@@ -57,14 +51,18 @@ public sealed class GenerarLogrosDePesoHandler(IFormioDbContext db, IReloj reloj
 {
     public async Task Handle(PesoRegistradoEvent notification, CancellationToken cancellationToken)
     {
+        // Inicial: el manual del perfil si está; si no, el primer pesaje (y con un solo pesaje no hay nada que festejar).
+        var manual = (await db.PerfilAsync(cancellationToken))?.PesoInicialManualKg;
         var anteriores = db.Pesajes.AsNoTracking().Where(p => p.Id != notification.PesajeId);
-        if (!await anteriores.AnyAsync(cancellationToken))
+        var hayAnteriores = await anteriores.AnyAsync(cancellationToken);
+        if (!hayAnteriores && manual is null)
         {
             return;
         }
 
-        var inicial = await db.Pesajes.AsNoTracking().OrderBy(p => p.FechaHora).Select(p => p.PesoKg).FirstAsync(cancellationToken);
-        var minimoAnterior = await anteriores.MinAsync(p => (decimal?)p.PesoKg, cancellationToken);
+        var inicial = manual
+            ?? await db.Pesajes.AsNoTracking().OrderBy(p => p.FechaHora).Select(p => p.PesoKg).FirstAsync(cancellationToken);
+        var minimoAnterior = hayAnteriores ? await anteriores.MinAsync(p => (decimal?)p.PesoKg, cancellationToken) : null;
         var mayorKg = await db.Logros.AsNoTracking()
             .Where(l => l.Tipo == TipoLogro.KgBajado)
             .MaxAsync(l => (decimal?)l.Valor, cancellationToken) ?? 0m;

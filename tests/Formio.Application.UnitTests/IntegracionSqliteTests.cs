@@ -1,6 +1,7 @@
 using Formio.Application.Comunes.Interfaces;
 using Formio.Application.Funcionalidades.Auth;
 using Formio.Application.Funcionalidades.Balanza;
+using Formio.Application.Funcionalidades.Cinta;
 using Formio.Application.Funcionalidades.Coach;
 using Formio.Application.Funcionalidades.Comidas;
 using Formio.Application.Funcionalidades.Entrenamientos;
@@ -124,6 +125,28 @@ public sealed class IntegracionSqliteTests
     }
 
     [Fact]
+    public async Task Cinta_peso_inicial_y_actividad_del_dia()
+    {
+        await using var e = await NuevoConPropietario();
+        LecturaDePerfil.Configurar(e);
+        await e.Enviar(new RegistrarPesoComando(e.Reloj.Ahora.AddDays(-7), 108m, null));
+        await e.Enviar(new RegistrarPesoComando(null, 100m, null));
+        await e.Enviar(new GenerarRecordatoriosDelDiaComando());
+        (await e.Enviar(new DefinirPesoInicialComando(110m, new DateOnly(2026, 11, 1)))).Valor();
+
+        (await e.Enviar(new RegistrarSesionCintaComando(null, 15, 3.0m, 0m, null))).Valor();
+        (await e.Enviar(new RegistrarSesionCintaComando(e.Reloj.Ahora.AddDays(-1), 20, 3.2m, 1m, "domingo"))).Valor();
+
+        (await e.Leer(db => db.SesionesCinta.CountAsync())).Should().Be(2);
+        var hoy = DateOnly.FromDateTime(e.Reloj.Ahora);
+        (await e.Leer(db => db.ResumenesDiarios.SingleAsync(r => r.Fecha == hoy))).KcalQuemadasCinta.Should().Be(63.8m);
+        (await e.Leer(db => db.Rachas.SingleAsync(r => r.Tipo == TipoRacha.Actividad))).Actual.Should().Be(2);
+        (await e.Leer(db => db.Recordatorios.CountAsync(r => r.Tipo == TipoRecordatorio.Cinta && r.Estado == EstadoRecordatorio.Cumplido))).Should().Be(1);
+        (await e.Perfil()).Should().BeEquivalentTo(new { PesoInicialKg = 110m, FechaPesoInicial = (DateOnly?)new DateOnly(2026, 11, 1), KgBajados = 10m });
+        (await e.Enviar(new ObtenerCintaHoyConsulta())).Valor().Hecho.Minutos.Should().Be(15);
+    }
+
+    [Fact]
     public async Task Plan_sesion_series_y_racha()
     {
         await using var e = await NuevoConPropietario();
@@ -138,7 +161,7 @@ public sealed class IntegracionSqliteTests
         (await e.Enviar(new FinalizarEntrenamientoComando(sesion.Id, null))).Valor();
 
         (await e.Leer(db => db.RutinaEjercicios.CountAsync(r => r.EjercicioId != null))).Should().BeGreaterThan(0);
-        (await e.Leer(db => db.Rachas.SingleAsync())).Actual.Should().Be(1);
+        (await e.Leer(db => db.Rachas.SingleAsync(r => r.Tipo == TipoRacha.Gym))).Actual.Should().Be(1);
 
         (await e.Enviar(new GenerarPlanComando(null))).Valor().Id.Should().NotBe(plan.Id, "regenerar desactiva el plan anterior sin romper sus sesiones");
         (await e.Enviar(new ObtenerPlanSemanalConsulta(null))).Valor().Dias.Should().HaveCount(7);

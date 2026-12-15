@@ -25,7 +25,11 @@ public static class DependencyInjection
     {
         var cadena = NormalizarCadena(Secretos.Leer(configuracion, Secretos.DbConnectionString)!);
         services.AddSingleton(new CadenaConexion(cadena));
-        services.AddDbContext<FormioDbContext>(o => o.UseMySql(cadena, VersionMySql, m => m.EnableRetryOnFailure(3)));
+        // SplitQuery: los Include de colecciones (plan → rutinas → ejercicios) van en consultas separadas en vez de un JOIN
+        // cartesiano (y sin el MultipleCollectionIncludeWarning). Una consulta puntual puede volver con AsSingleQuery().
+        services.AddDbContext<FormioDbContext>(o => o.UseMySql(cadena, VersionMySql, m => m
+            .EnableRetryOnFailure(3)
+            .UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery)));
         services.AddScoped<IFormioDbContext>(sp => sp.GetRequiredService<FormioDbContext>());
         services.AddScoped<ILectura, Lectura>();
 
@@ -95,6 +99,8 @@ public static class DependencyInjection
         });
         services.AddScoped<JobsFormio>();
         services.AddScoped<IProgramadorJobs, ProgramadorJobsHangfire>();
+        services.AddScoped<IImportacionesEjercicios, ImportacionesHangfire>();
+        services.AddSingleton<IEspera, Espera>();
 
         services.AddHostedService<SembradorPropietario>();
         return services;

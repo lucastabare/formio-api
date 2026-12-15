@@ -71,7 +71,7 @@ jobs:
           port: ${{ secrets.VPS_PORT }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: deploy/docker-compose.yml
+          source: deploy/docker-compose.yml,deploy/importar-ejercicios.sh
           target: /opt/formio
           strip_components: 1
 
@@ -108,7 +108,8 @@ jobs:
               echo "DEPLOY_FALLO: no existe la red externa formio-net."
               exit 1
             fi
-            mkdir -p "$DIR/minio-data"
+            mkdir -p "$DIR/minio-data" "$DIR/keys"
+            chmod +x "$DIR/importar-ejercicios.sh" 2>/dev/null || true
 
             printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
 
@@ -184,6 +185,9 @@ jobs:
               [ -n "$ANTERIOR" ] && escribir_env "$ANTERIOR"
               exit 1
             fi
+
+            # Keys de DataProtection: la carpeta del host tiene que ser del usuario del contenedor (uid 1001).
+            docker compose run --rm --no-deps -T --user root --entrypoint sh formio-api -c 'chown 1001:1001 /app/keys && chmod 700 /app/keys'
 
             docker compose up -d --remove-orphans
 

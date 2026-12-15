@@ -48,6 +48,32 @@ public sealed record RecetaIa(string Nombre, IReadOnlyList<IngredienteIa> Ingred
 
 public sealed record RespuestaCoachIa(string Respuesta, RecetaIa? Receta);
 
+public enum EstadoTraduccionIa
+{
+    Ok,
+
+    /// <summary>429 <c>IA_LIMITE_MINUTO</c>: reintentar después de <c>ReintentarEn</c> (header <c>Retry-After</c>).</summary>
+    LimitePorMinuto,
+
+    /// <summary>429 <c>IA_LIMITE_MENSUAL</c>: no tiene sentido reintentar hasta el mes que viene.</summary>
+    CupoMensualAgotado,
+
+    /// <summary>502/503, timeout o error de red: reintentable.</summary>
+    NoDisponible,
+
+    /// <summary>401/404/422 o IA sin configurar: no se reintenta.</summary>
+    Rechazado
+}
+
+/// <summary>Resultado de <c>POST /v1/formio/traducir</c>: las traducciones o por qué no hay y cuándo reintentar.</summary>
+public sealed record TraduccionIa(EstadoTraduccionIa Estado, IReadOnlyList<string> Traducciones, TimeSpan? ReintentarEn = null, string? Detalle = null)
+{
+    public static TraduccionIa Exito(IReadOnlyList<string> traducciones) => new(EstadoTraduccionIa.Ok, traducciones);
+
+    public static TraduccionIa Falla(EstadoTraduccionIa estado, string detalle, TimeSpan? reintentarEn = null) =>
+        new(estado, [], reintentarEn, detalle);
+}
+
 public sealed record ItemEstimadoIa(string Descripcion, decimal Gramos, decimal Kcal, decimal ProteinaG, decimal CarbohidratosG, decimal GrasaG);
 
 public interface IClienteIa
@@ -60,6 +86,9 @@ public interface IClienteIa
     /// <summary>POST /v1/formio/comidas/estimar.</summary>
     Task<Result<IReadOnlyList<ItemEstimadoIa>>> EstimarComidaAsync(string texto, IReadOnlyList<AlimentoNoConsumidoIa> noConsumidos, CancellationToken ct);
 
-    /// <summary>POST /v1/formio/traducir (es-AR). Devuelve una traducción por texto, en el mismo orden.</summary>
-    Task<Result<IReadOnlyList<string>>> TraducirAsync(IReadOnlyList<string> textos, CancellationToken ct);
+    /// <summary>
+    /// POST /v1/formio/traducir (es-AR): una traducción por texto, en el mismo orden. Hasta 100 textos de 5000 caracteres
+    /// y 40000 en total. No reintenta: los reintentos y pausas los decide quien llama según <see cref="TraduccionIa.Estado"/>.
+    /// </summary>
+    Task<TraduccionIa> TraducirAsync(IReadOnlyList<string> textos, CancellationToken ct);
 }

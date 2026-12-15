@@ -16,6 +16,11 @@ public sealed class PesosController(ISender mediador) : FormioBaseController(med
     public Task<IActionResult> Historial([FromQuery] DateOnly? desde, [FromQuery] DateOnly? hasta, CancellationToken ct) =>
         Enviar(new ObtenerHistorialPesosConsulta(desde, hasta), ct);
 
+    /// <summary>Serie diaria, peso inicial, ritmo real de las últimas 4 semanas y fecha estimada al objetivo.</summary>
+    [HttpGet("progreso")]
+    public Task<IActionResult> Progreso([FromQuery] DateOnly? desde, [FromQuery] DateOnly? hasta, CancellationToken ct) =>
+        Enviar(new ObtenerProgresoPesoConsulta(desde, hasta), ct);
+
     /// <summary>Edita un pesaje.</summary>
     [HttpPut("{id:guid}")]
     public Task<IActionResult> Modificar(Guid id, ModificarPesoCuerpo cuerpo, CancellationToken ct) =>

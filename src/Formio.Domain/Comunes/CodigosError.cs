@@ -32,4 +32,6 @@ public static class CodigosError
     public const string RecordatorioNoEncontrado = "RECORDATORIO_NO_ENCONTRADO";
     public const string IaNoDisponible = "IA_NO_DISPONIBLE";
     public const string AlmacenamientoNoDisponible = "ALMACENAMIENTO_NO_DISPONIBLE";
+    public const string SinPeso = "SIN_PESO";
+    public const string ImportacionNoEncontrada = "IMPORTACION_NO_ENCONTRADA";
 }

@@ -13,6 +13,7 @@ Cada fase se especifica acá antes de codearse y se actualiza al terminarla con 
 | 6 | Notificaciones y recordatorios | implementada |
 | 7 | Dashboard | implementada |
 | 8 | CI/CD | implementada |
+| 9 | Peso de partida y progreso, historial de calorías, cinta en casa | implementada |
 
 ---
 
@@ -41,7 +42,8 @@ formio-api/
 │   ├── Formio.Api             Controllers, middlewares (api key, errores), arranque
 │   └── Formio.Db              proyecto de base de datos: scripts .sql versionados y su runner
 ├── tests/
-│   ├── Formio.Domain.UnitTests       cálculos (TMB, US Navy, media móvil, logros, racha), plan A/B, progresión, entidades
+│   ├── Formio.Domain.UnitTests       cálculos (TMB, US Navy, media móvil, ritmo, logros, racha, ACSM, MET), plan A/B,
+│   │                                 progresión, plan de cinta, entidades
 │   └── Formio.Application.UnitTests  cadenas de eventos con MediatR real + EF InMemory, auth, estimador, api key, secrets;
 │                                     integración con SQLite en memoria (foreign_keys=ON) y modelo de EF vs FKs de los scripts
 ├── deploy                    docker-compose.yml del VPS (formio-api, formio-minio y el init del bucket)
@@ -52,7 +54,8 @@ formio-api/
 
 - **.NET 10** (`global.json` fija el SDK 10.0.4xx), `TreatWarningsAsErrors`, paquetes centralizados en `Directory.Packages.props`.
 - **CQRS con MediatR.** Los controllers solo traducen HTTP ↔ `IRequest`. Comandos escriben con **EF Core**
-  (Pomelo/MySQL); consultas leen con **Dapper** sobre tablas y vistas. Excepción: plan, rutina del día y sesión
+  (Pomelo/MySQL, con `QuerySplittingBehavior.SplitQuery` por defecto: los `Include` de colecciones van en consultas
+  separadas); consultas leen con **Dapper** sobre tablas y vistas. Excepción: plan, rutina del día y sesión
   leen con EF (sin tracking) porque arman el agregado completo y reutilizan las reglas de dominio para sugerir cargas.
 - **FluentValidation** en un `ValidationBehavior` del pipeline: un request inválido devuelve 400 sin llegar al handler.
 - **Event driven.** Las entidades acumulan eventos de dominio (`INotification`). `FormioDbContext.SaveChangesAsync`
@@ -111,7 +114,7 @@ Decimales: peso `DECIMAL(5,2)`, medidas `DECIMAL(5,1)`, nutrientes `DECIMAL(7,2)
 |---|---|---|
 | `Usuarios` | Id, Email, PasswordHash, FechaCreacion, FechaUltimoLogin | Una sola fila, la crea el seed de arranque |
 | `RefreshTokens` | Id, UsuarioId, TokenHash, FechaExpiracion, FechaRevocacion, ReemplazadoPorId, FechaCreacion | Se guarda el SHA-256 del token, nunca el token |
-| `Perfiles` | Id, UsuarioId, Edad, Sexo, AlturaCm, NivelActividad, PesoObjetivoKg, RitmoObjetivoKgSemana, DiasGym, HoraGym, DiaCardio, HoraLimitePeso, HoraRecordatorioComidas · calculados: PesoActualKg, PesoInicialKg, PesoMinimoKg, Imc, TmbKcal, TdeeKcal, KcalObjetivo, ProteinaObjetivoG, PorcentajeGrasa, KgBajados, ProgresoObjetivoPct, FechaCalculo | Los calculados los escriben los handlers de eventos |
+| `Perfiles` | Id, UsuarioId, Edad, Sexo, AlturaCm, NivelActividad, PesoObjetivoKg, RitmoObjetivoKgSemana, DiasGym, HoraGym, DiaCardio, HoraLimitePeso, HoraRecordatorioComidas, PesoInicialManualKg, FechaPesoInicialManual, HoraDaily, DiasDailyTexto, TieneCinta · calculados: PesoActualKg, PesoInicialKg, FechaPesoInicial, PesoMinimoKg, Imc, TmbKcal, TdeeKcal, KcalObjetivo, ProteinaObjetivoG, PorcentajeGrasa, KgBajados, ProgresoObjetivoPct, FechaCalculo | Los calculados los escriben los handlers de eventos. `PesoInicialKg`/`FechaPesoInicial` son los efectivos: los manuales si están cargados, si no el primer pesaje. Daily: default 09:30, lunes a viernes (`1,2,3,4,5`), `TieneCinta` default 1 |
 | `AlimentosNoConsumidos` | Id, Nombre, Excepciones, Orden | `Excepciones`: lo único permitido de esa categoría (ej. pescados: merluza, salmón, atún) |
 | `Pesajes` | Id, FechaHora, Fecha, PesoKg, Nota | `Fecha` = día local de `FechaHora` |
 | `Mediciones` | Id, Fecha, CinturaCm, CuelloCm, CaderaCm, PechoCm, BrazoCm, MusloCm, PorcentajeGrasa, Nota | `PorcentajeGrasa` lo calcula el handler |
@@ -119,15 +122,16 @@ Decimales: peso `DECIMAL(5,2)`, medidas `DECIMAL(5,1)`, nutrientes `DECIMAL(7,2)
 | `Alimentos` | Id, Nombre, Categoria, KcalPor100g, ProteinaPor100g, CarbohidratosPor100g, GrasaPor100g, FibraPor100g, GramosPorUnidad, NombreUnidad, EsPersonalizado | Nombre único |
 | `Comidas` | Id, Fecha, Tipo, Hora, Nota, KcalTotal, ProteinaG, CarbohidratosG, GrasaG | |
 | `ComidaItems` | Id, ComidaId, AlimentoId, Descripcion, Gramos, Kcal, ProteinaG, CarbohidratosG, GrasaG, Origen | `AlimentoId` nulo si vino libre |
-| `ResumenesDiarios` | Fecha (PK), KcalConsumidas, ProteinaG, CarbohidratosG, GrasaG, CantidadComidas, KcalObjetivo, ProteinaObjetivoG | Lo recalcula el handler de comidas |
+| `ResumenesDiarios` | Fecha (PK), KcalConsumidas, ProteinaG, CarbohidratosG, GrasaG, CantidadComidas, KcalObjetivo, ProteinaObjetivoG, KcalQuemadasCinta, KcalQuemadasGym | Las kcal consumidas las recalcula el handler de comidas; las quemadas, el de actividad (cinta y gym). Nace con la primera comida o la primera actividad del día |
 | `Ejercicios` | Id, Fuente, IdExterno, Nombre, NombreEs, GrupoMuscular, GrupoMuscularEs, MusculosSecundarios, Equipamiento, EquipamientoEs, Nivel, Categoria, Mecanica, Instrucciones, InstruccionesEs, Imagen1Key, Imagen2Key, FechaImportacion | Único por (Fuente, IdExterno) |
 | `PlanesEntrenamiento` | Id, FechaInicio, Activo, Descripcion | Un solo plan activo |
 | `RutinasPlan` | Id, PlanId, Codigo, Nombre, Orden | Códigos `A`, `B`, `Cardio` |
 | `RutinaEjercicios` | Id, RutinaId, Clave, Nombre, EjercicioId, Tipo, Orden, IncrementoKg, DuracionMinBase, EsCalentamiento, Notas | `Tipo`: fuerza, core, cardio. La entrada en calor no progresa |
 | `SesionesEntrenamiento` | Id, Fecha, RutinaId, CodigoRutina, Semana, FechaHoraInicio, FechaHoraFin, Estado, Nota | Estados: enCurso, completada, cancelada |
 | `SeriesEntrenamiento` | Id, SesionId, RutinaEjercicioId, Clave, EjercicioId, NumeroSerie, PesoKg, Reps, DuracionSeg, FechaHora | |
-| `Rachas` | Id, Tipo, Actual, Mejor, UltimaFecha, FechaCalculo | Una fila `gym` |
-| `Recordatorios` | Id, Fecha, Tipo, FechaHoraProgramada, Estado, FechaCumplido, FechaNotificado, NotificacionId, Entregado | Único por (Fecha, Tipo) |
+| `SesionesCinta` | Id, Fecha, FechaHoraInicio, Minutos, VelocidadKmh, InclinacionPct, PesoKgUsado, KcalEstimadas, Nota, FechaCreacion | `Fecha` = día local de `FechaHoraInicio`. `PesoKgUsado`: el peso con el que se calcularon las kcal |
+| `Rachas` | Id, Tipo, Actual, Mejor, UltimaFecha, FechaCalculo | Una fila `gym` y una `actividad` (cinta o gym) |
+| `Recordatorios` | Id, Fecha, Tipo, FechaHoraProgramada, Estado, FechaCumplido, FechaNotificado, NotificacionId, Entregado | Único por (Fecha, Tipo). Tipos: peso, gym, comidas, cinta, cintaSeguimiento |
 | `Notificaciones` | Id, Tipo, Titulo, Mensaje, FechaHora, Leida, FechaLectura, RecordatorioId | La campanita |
 | `ConversacionesCoach` | Id, Titulo, FechaCreacion, FechaUltimoMensaje | |
 | `MensajesCoach` | Id, ConversacionId, Rol, Texto, RecetaJson, FechaHora | Rol: usuario, coach. `RecetaJson` (JSON): la receta que propuso el coach, solo en mensajes del coach |
@@ -161,11 +165,23 @@ Edad 14–100, altura 120–230 cm, peso objetivo 35–250 kg, ritmo 0,1–1 kg/
 - Peso 30–300 kg. La fecha y hora no puede ser futura.
 - **Media móvil de 7 días** para el día *d*: promedio de los pesos diarios (último de cada día) entre *d*−6 y *d*.
 - **Tendencia semanal**: media móvil del último día con datos − media móvil de 7 días antes (kg/semana; negativo = baja).
-- **Peso inicial**: el primer pesaje. **Mínimo**: el menor pesaje histórico.
+- **Peso inicial**: el que se carga a mano en el perfil (`PUT /api/perfil/peso-inicial`); si no hay, el primer pesaje.
+  **Mínimo**: el menor pesaje histórico.
+
+### Peso de partida y progreso
+
+- `PesoInicialKg` y `FechaPesoInicial` se editan juntos. Peso 30–300 kg; la fecha no puede ser futura (default hoy).
+  Mandar `pesoKg: null` borra el valor manual y vuelve a tomarse el primer pesaje.
+- Kg bajados, kg para el objetivo y % del camino usan el peso inicial efectivo (fórmulas de la sección Perfil).
+- **Ritmo real** (kg/semana): pendiente de la regresión lineal de los pesos diarios (último de cada día) de los
+  últimos 28 días, × 7. Necesita al menos 2 días con peso separados por 7 días o más; si no, `null`. Negativo = baja.
+  No depende del rango pedido: siempre son las 4 semanas que terminan hoy.
+- **Fecha estimada**: hoy + kg para el objetivo / |ritmo| semanas. `null` si el ritmo es `null` o ≥ 0, si ya llegó
+  al objetivo o si da más de 10 años.
 
 ### Logros (los genera el handler de `PesoRegistradoEvent`)
 
-- `kgBajado`: cada vez que se cruza un kg entero bajado respecto al peso inicial (1, 2, 3 … kg). Uno por kg, nunca repetido.
+- `kgBajado`: cada vez que se cruza un kg entero bajado respecto al peso inicial efectivo (1, 2, 3 … kg). Uno por kg, nunca repetido.
 - `nuevoMinimo`: el pesaje es menor que el mínimo anterior (no aplica al primer pesaje).
 - Cada logro crea además una notificación (`LogroObtenidoEvent`).
 
@@ -186,6 +202,17 @@ Requiere perfil con sexo y altura, cintura y cuello (y cadera si es mujer). Si f
   y lo indica con `origen: "catalogo"`. Si tampoco reconoce nada, devuelve la lista vacía.
 - El resumen diario compara consumido contra kcal y proteína objetivo del perfil.
 
+**Historial de calorías.** Por día: kcal consumidas, kcal objetivo (la que quedó guardada ese día en el resumen; si no
+hay, la actual del perfil), kcal quemadas en actividad (cinta + gym), **kcal netas** = consumidas − quemadas y
+**balance** = netas − objetivo (negativo = por debajo del objetivo; `null` sin objetivo), y proteína consumida vs objetivo.
+Los días sin comidas aparecen con `cantidadComidas: 0` y con `kcalNetas` y `balance` en `null`. El **promedio** del período se calcula solo sobre los días con
+al menos una comida (`diasConRegistro`), para que un día sin cargar no parezca un día de ayuno.
+
+**Gasto por actividad** (lo guarda el handler de actividad en `ResumenesDiarios`):
+- Cinta: suma de `KcalEstimadas` de las sesiones del día (ecuación ACSM, ver Cinta).
+- Gym: por sesión completada, MET × peso × horas. MET 3,5 para las rutinas de fuerza (`A`, `B`) y 5,0 para `Cardio`;
+  la duración es inicio → fin, con tope de 180 min. Peso: el último pesaje hasta ese día (si no hay, el primero).
+
 ### Gimnasio
 
 **Catálogo.** Importador desde [free-exercise-db](https://github.com/yuhonas/free-exercise-db) (Unlicense):
@@ -195,6 +222,25 @@ español, grupo muscular, equipamiento, instrucciones en inglés y traducidas y 
 Grupos musculares, equipamiento y categorías se traducen con un glosario local; nombres e instrucciones con la IA
 (los ejercicios del plan tienen nombre en español fijo). Si la IA no está, queda el texto en inglés y se completa
 en la próxima importación. La fuente es intercambiable: `IExerciseMediaProvider`.
+
+**Importación en producción.** Corre en segundo plano como job de Hangfire (`JobsFormio.ImportarEjerciciosAsync`,
+sin reintentos automáticos y una a la vez) y procesa el catálogo en lotes de 25, guardando cada lote.
+- `POST /api/admin/ejercicios/importar[?forzar=true]` → 202 `{ jobId, yaEnCurso, estadoUrl }`. Si ya hay una
+  encolada o corriendo devuelve esa (`yaEnCurso: true`) en vez de encolar otra; `forzar` encola otra igual.
+- `GET /api/admin/ejercicios/importar/{jobId}` y `GET /api/admin/ejercicios/importar/ultima` →
+  `{ jobId, estado: encolada|procesando|terminada|fallida|eliminada|desconocida, creadaUtc, inicioUtc, finUtc,
+  progreso: { etapa, total, procesados, nuevos, actualizados, imagenesSubidas, traducidos, sinTraducir, errores,
+  actualizadoUtc }, error }`. `etapa`: `catalogo`, `ejercicios`, `traduciendo`, `esperandoLimiteIa`,
+  `reintentoTraduccion`, `terminado` o `terminadoSinCupoIa`. El progreso se guarda como parámetro del job de Hangfire
+  (persiste en MySQL) y el id de la última importación en el hash `formio:importacion-ejercicios`.
+- **Traducción y rate limit de `/v1/formio/traducir`:** cada paso de las instrucciones es un texto (se traducen por
+  separado y se vuelven a unir) y los pedidos son chicos (≤ 40 textos y ≤ 6000 caracteres; la IA acepta 100 y 40000,
+  pero así cada pedido responde lejos de su corte de 55 s). Entre pedidos hay al menos 1,5 s. Un 429
+  `IA_LIMITE_MINUTO` espera lo que diga `Retry-After` (60 s si no viene; tope 5 min) y reintenta; 502/503, timeout o
+  red reintentan con espera creciente (5, 10, 20, 40 s); hasta 5 intentos por pedido. `IA_LIMITE_MENSUAL` corta la
+  traducción por el resto de la importación. Lo que no se traduce queda en inglés y la próxima importación lo completa.
+- Desde el VPS: `/opt/formio/importar-ejercicios.sh` (lo copia el deploy; lee `/opt/formio/.env`, hace login con el
+  dueño, encola y muestra el progreso cada 20 s hasta que termina). Opciones `--forzar` y `--sin-esperar`.
 
 Las imágenes van al bucket `formio-ejercicios` con clave `<fuente>/<idExterno>/<n>.jpg`. El bucket tiene lectura
 anónima (solo `GetObject`; son imágenes de un dataset público) porque nginx las publica en
@@ -239,6 +285,27 @@ Finalizar sin series da 409. Al finalizar se publica `EntrenamientoCompletadoEve
 sin sesión corta la racha (hoy no corta: todavía hay tiempo); una sesión en un día no programado suma sin cortar.
 Se guarda la actual y la mejor.
 
+### Cinta en casa (caminata durante las dailys)
+
+- Perfil: `horaDaily` (default 09:30), `diasDaily` (default lunes a viernes) y `tieneCinta` (default `true`).
+- **Kcal** (ecuación ACSM de caminata): v = km/h × 1000 / 60 (m/min), g = inclinación / 100.
+  VO2 (ml/kg/min) = 0,1·v + 1,8·v·g + 3,5. kcal/min = VO2 · peso / 1000 · 5. Total = kcal/min × minutos, a 1 decimal.
+  Peso: el último pesaje hasta el día de la sesión (si no hay, el primero). Sin ningún pesaje → 409 `SIN_PESO`.
+- Validación: minutos 1–180, velocidad 0,5–**4,5 km/h** (sin correr), inclinación 0–15 %, fecha y hora no futura.
+- **Plan progresivo** (semanas de lunes a domingo; la semana 1 es la de la primera sesión):
+
+  | Nivel | Minutos | Velocidad | Inclinación |
+  |---|---|---|---|
+  | 1 | 15 | 3,0 km/h | 0 % |
+  | 2 | 20 | 3,2 km/h | 1 % |
+  | 3 | 25 | 3,5 km/h | 2 % |
+  | 4 (desde la semana 4) | 30 | 3,5–4,0 km/h | 2–3 % |
+
+  Una semana **completa** tiene al menos 3 días en los que la suma de minutos llegó a los minutos del nivel de esa
+  semana. Si la semana anterior fue completa se sube un nivel (tope 4); si no, se repite. Sin sesiones, la semana
+  actual es la 1 en nivel 1.
+- El objetivo de hoy trae también las kcal estimadas (velocidad e inclinación del medio del rango, peso actual).
+
 ### Coach IA
 
 `POST /api/coach/mensaje` arma el contexto (perfil y calculados, alimentos que no come, peso actual y tendencia,
@@ -267,11 +334,12 @@ Todos exigen `X-Api-Key`. Todos menos `login` y `refresh` exigen además `Author
 | Método | Ruta | Request | Response `data` |
 |---|---|---|---|
 | GET | `/api/perfil` | | `PerfilDto` |
-| PUT | `/api/perfil` | `{ edad, sexo, alturaCm, nivelActividad, pesoObjetivoKg, ritmoObjetivoKgSemana, diasGym: ["lunes",…], horaGym: "19:00", diaCardio, horaLimitePeso: "10:00" }` | `PerfilDto` · días: se devuelven en minúscula sin tilde (`miercoles`, `sabado`) y se aceptan con o sin tilde |
+| PUT | `/api/perfil` | `{ edad, sexo, alturaCm, nivelActividad, pesoObjetivoKg, ritmoObjetivoKgSemana, diasGym: ["lunes",…], horaGym: "19:00", diaCardio, horaLimitePeso: "10:00", horaDaily?: "09:30", diasDaily?: ["lunes",…], tieneCinta? }` | `PerfilDto` · días: se devuelven en minúscula sin tilde (`miercoles`, `sabado`) y se aceptan con o sin tilde. Los campos de la daily son opcionales: si no vienen, se conservan |
+| PUT | `/api/perfil/peso-inicial` | `{ pesoKg, fecha? }` · `pesoKg: null` = tomar el primer pesaje | `PerfilDto` |
 | GET | `/api/perfil/alimentos-no-consumidos` | | `[{ id, nombre, excepciones: [] }]` |
 | PUT | `/api/perfil/alimentos-no-consumidos` | `{ items: [{ nombre, excepciones: [] }] }` (reemplaza la lista) | igual que GET |
 
-`PerfilDto`: los campos editables más `calculados: { pesoActualKg, pesoInicialKg, pesoMinimoKg, imc, categoriaImc, tmbKcal, tdeeKcal, kcalObjetivo, proteinaObjetivoG, porcentajeGrasa, kgBajados, kgParaObjetivo, progresoObjetivoPct, fechaCalculo }`.
+`PerfilDto`: los campos editables (incluidos `horaDaily`, `diasDaily`, `tieneCinta` y el peso inicial manual `pesoInicialKg`, `fechaPesoInicial`, `null` si se toma del primer pesaje) más `calculados: { pesoActualKg, pesoInicialKg, fechaPesoInicial, origenPesoInicial ("manual" | "primerPesaje" | null), pesoMinimoKg, imc, categoriaImc, tmbKcal, tdeeKcal, kcalObjetivo, proteinaObjetivoG, porcentajeGrasa, kgBajados, kgParaObjetivo, progresoObjetivoPct, fechaCalculo }`.
 
 ### Balanza
 
@@ -279,8 +347,13 @@ Todos exigen `X-Api-Key`. Todos menos `login` y `refresh` exigen además `Author
 |---|---|---|---|
 | POST | `/api/pesos` | `{ fechaHora?, pesoKg, nota? }` (sin fecha = ahora) | `{ id, fechaHora, pesoKg, nota }` |
 | GET | `/api/pesos?desde&hasta` | default últimos 90 días | `{ pesos: [{ id, fechaHora, pesoKg, nota }], diario: [{ fecha, pesoKg, mediaMovil7 }], tendenciaSemanalKg, pesoInicialKg, pesoActualKg, pesoObjetivoKg, kgBajados, kgParaObjetivo, progresoObjetivoPct, fechaEstimadaObjetivo }` |
+| GET | `/api/pesos/progreso?desde&hasta` | default: desde la fecha del peso inicial (o 90 días si no hay pesajes) hasta hoy; máximo 10 años | `ProgresoPesoDto` |
 | PUT | `/api/pesos/{id}` | `{ fechaHora?, pesoKg, nota? }` (sin fecha conserva la que tenía) | `{ id, fechaHora, pesoKg, nota }` · 404 `PESAJE_NO_ENCONTRADO` |
 | DELETE | `/api/pesos/{id}` | | `null` |
+
+`ProgresoPesoDto`: `{ desde, hasta, serie: [{ fecha, pesoKg, mediaMovil7 }], pesoInicialKg, fechaPesoInicial, origenPesoInicial, pesoActualKg, pesoObjetivoKg, kgBajados, kgParaObjetivo, progresoObjetivoPct, ritmoSemanalKg, fechaEstimadaObjetivo }`.
+La serie tiene un punto por día calendario del rango: `pesoKg` es el último pesaje del día (`null` si no hubo) y
+`mediaMovil7` la media de los 7 días que terminan ahí (`null` si en esa ventana no hay pesajes).
 
 ### Mediciones
 
@@ -303,11 +376,29 @@ Todos exigen `X-Api-Key`. Todos menos `login` y `refresh` exigen además `Author
 | DELETE | `/api/comidas/{id}/items/{itemId}` | | `ComidaDto` |
 | DELETE | `/api/comidas/{id}` | | `null` |
 | POST | `/api/comidas/estimar` | `{ texto }` | `{ origen: "ia" \| "catalogo", items: [ItemInput] }` |
+| GET | `/api/comidas/historial?desde&hasta` | default últimos 30 días; máximo 366 días | `HistorialCaloriasDto` |
 | GET | `/api/comidas/resumen?fecha` | | `{ fecha, consumido: { kcal, proteinaG, carbohidratosG, grasaG }, objetivo: { kcal, proteinaG }, restanteKcal, restanteProteinaG, cantidadComidas, porTipo: [{ tipo, kcal }] }` |
 
 `ItemInput`: `{ alimentoId?, descripcion, gramos, kcal?, proteinaG?, carbohidratosG?, grasaG?, origen? }`. Con `alimentoId` y sin
 nutrientes los calcula del catálogo por gramos; `origen` (`manual`, `catalogo`, `ia`) lo devuelve `/estimar` para conservarlo al guardar.
 Las kcal se redondean a entero y los macros a 1 decimal por ítem; el resumen diario nace con la primera comida del día.
+
+`HistorialCaloriasDto`: `{ desde, hasta, dias: [DiaCaloriasDto], promedio: { kcalConsumidas, kcalObjetivo, kcalQuemadas, kcalNetas, balanceKcal, proteinaG, proteinaObjetivoG }, diasConRegistro, diasTotales }`.
+`DiaCaloriasDto`: `{ fecha, cantidadComidas, kcalConsumidas, kcalObjetivo, kcalQuemadas: { cinta, gym, total }, kcalNetas, balanceKcal, proteinaG, proteinaObjetivoG }`.
+Promedios a 1 decimal; `null` si no hay ningún día con registro.
+
+### Cinta
+
+| Método | Ruta | Request | Response `data` |
+|---|---|---|---|
+| GET | `/api/cinta/hoy` | | `CintaHoyDto` |
+| POST | `/api/cinta/sesiones` | `{ fechaHoraInicio?, minutos, velocidadKmh, inclinacionPct, nota? }` (sin fecha = ahora − minutos) | 201 `SesionCintaDto` · 409 `SIN_PESO` si no hay ningún pesaje |
+| GET | `/api/cinta/historial?desde&hasta` | default últimos 30 días; máximo 366 días | `{ desde, hasta, sesiones: [SesionCintaDto], semanas: [{ inicio, nivel, diasCompletos, completa, minutos, kcal }], totalMinutos, totalKcal }` |
+
+`SesionCintaDto`: `{ id, fecha, fechaHoraInicio, minutos, velocidadKmh, inclinacionPct, pesoKgUsado, kcalEstimadas, nota }`.
+`CintaHoyDto`: `{ fecha, tieneCinta, esDiaDaily, horaDaily, objetivo: ObjetivoCintaDto, semana: { numero, inicio, diasCompletos, diasParaAvanzar: 3 }, hecho: { sesiones: [SesionCintaDto], minutos, kcal, cumplido } }`.
+`ObjetivoCintaDto`: `{ nivel, minutos, velocidadMinKmh, velocidadMaxKmh, inclinacionMinPct, inclinacionMaxPct, kcalEstimadas }`.
+`cumplido`: los minutos de hoy llegan a los del objetivo. Las semanas del historial van de lunes a domingo.
 
 ### Gimnasio
 
@@ -316,7 +407,8 @@ Las kcal se redondean a entero y los macros a 1 decimal por ítem; el resumen di
 | GET | `/api/ejercicios?buscar&grupoMuscular&equipamiento&pagina&tamanio` | | `{ items: [EjercicioResumenDto], total }` |
 | GET | `/api/ejercicios/{id}` | | `EjercicioDto` con `imagenes: ["https://formio.canchayasoft.com/media/free-exercise-db/<id>/0.jpg", ".../1.jpg"]` (la app las alterna como GIF) |
 | GET | `/api/ejercicios/{id}/historial` | | `{ ejercicioId, sesiones: [{ fecha, mejorPesoKg, repsTotales, volumenKg, series }] }` |
-| POST | `/api/admin/ejercicios/importar` | | 202 `{ jobId }` (corre en Hangfire) |
+| POST | `/api/admin/ejercicios/importar?forzar` | | 202 `{ jobId, yaEnCurso, estadoUrl }` (corre en Hangfire; ver Catálogo) |
+| GET | `/api/admin/ejercicios/importar/{jobId}` · `/api/admin/ejercicios/importar/ultima` | | `{ jobId, estado, creadaUtc, inicioUtc, finUtc, progreso, error }` |
 | POST | `/api/plan/generar` | `{ fechaInicio? }` | `PlanDto` (desactiva el anterior) |
 | GET | `/api/plan` | | `PlanDto` |
 | GET | `/api/gym/plan-semanal?fecha` | | `{ desde, hasta, tienePlan, dias: [RutinaDelDia × 7] }`: la semana de lunes a domingo que contiene `fecha` (default hoy), cada día con la forma de `rutina-del-dia` |
@@ -352,7 +444,7 @@ Las kcal se redondean a entero y los macros a 1 decimal por ítem; el resumen di
 
 | Método | Ruta | Response `data` |
 |---|---|---|
-| GET | `/api/dashboard` | `{ hoy: { fecha, pesoKg, pesoCargadoHoy, kcalConsumidas, kcalObjetivo, proteinaG, proteinaObjetivoG, rutina: { tipoDia, codigo, nombre, completada }, racha: { actual, mejor }, notificacionesNoLeidas }, progreso: { kgBajados, kgParaObjetivo, progresoObjetivoPct, tendenciaSemanalKg }, tendencia30Dias: [{ fecha, pesoKg, mediaMovil7, kcal }] }` |
+| GET | `/api/dashboard` | `{ hoy: { fecha, pesoKg, pesoCargadoHoy, kcalConsumidas, kcalObjetivo, kcalQuemadas: { cinta, gym, total }, kcalNetas, proteinaG, proteinaObjetivoG, cantidadComidas, rutina: { tipoDia, codigo, nombre, completada, sesionId }, cinta: { tieneCinta, esDiaDaily, horaDaily, objetivo: ObjetivoCintaDto, minutosHechos, kcal, cumplido }, racha: { actual, mejor }, rachaActividad: { actual, mejor }, notificacionesNoLeidas }, progreso: { pesoInicialKg, pesoActualKg, kgBajados, kgParaObjetivo, progresoObjetivoPct, tendenciaSemanalKg }, tendencia30Dias: [{ fecha, pesoKg, mediaMovil7, kcal }] }` · `kcal` de la tendencia es `null` en los días sin comidas |
 
 ### Salud
 
@@ -370,9 +462,10 @@ Las kcal se redondean a entero y los macros a 1 decimal por ítem; el resumen di
 | `PesoEliminadoEvent(Fecha)` | `Pesaje.Eliminar` | `RecalcularProgresoObjetivo` |
 | `ComidaRegistradaEvent(ComidaId, Fecha)` | `Comida.Crear`, `Comida.AgregarItem` | `RecalcularResumenDiario` |
 | `ComidaModificadaEvent(Fecha)` | `Comida.QuitarItem`, `Comida.Eliminar` | `RecalcularResumenDiario` |
-| `EntrenamientoCompletadoEvent(SesionId, Fecha)` | `SesionEntrenamiento.Finalizar` | `MarcarRecordatorioGymCumplido` · `ActualizarRacha` |
+| `EntrenamientoCompletadoEvent(SesionId, Fecha)` | `SesionEntrenamiento.Finalizar` | `MarcarRecordatorioGymCumplido` · `ActualizarRacha` · `RecalcularActividadDelDia` (kcal de gym en el resumen) · `ActualizarRachaActividad` |
+| `CintaRegistradaEvent(SesionCintaId, Fecha, KcalEstimadas)` | `SesionCinta.Registrar` | `RecalcularActividadDelDia` (kcal de cinta en el resumen) · `ActualizarRachaActividad` · `MarcarRecordatorioCintaCumplido` (aviso y seguimiento del día, solo si es día de daily o ya existían) |
 | `MedicionRegistradaEvent(MedicionId)` | `Medicion.Registrar` | `CalcularPorcentajeGrasa` (en la medición y en el perfil) |
-| `PerfilActualizadoEvent(PerfilId)` | `Perfil.Actualizar` | `RecalcularMetricasPerfil` (TMB, TDEE, kcal y proteína objetivo) · `ReprogramarRecordatorios` (jobs de Hangfire con los horarios nuevos) |
+| `PerfilActualizadoEvent(PerfilId)` | `Perfil.Actualizar`, `Perfil.DefinirPesoInicial` | `RecalcularMetricasPerfil` (peso inicial efectivo, progreso, TMB, TDEE, kcal y proteína objetivo) · `ReprogramarRecordatorios` (jobs de Hangfire con los horarios nuevos) |
 | `LogroObtenidoEvent(LogroId)` | `Logro.Crear` | `NotificarLogro` (crea la notificación) |
 
 Los eventos se publican después de que `SaveChangesAsync` confirma. Un handler que guarda puede publicar a su vez.
@@ -383,10 +476,21 @@ Zona horaria de todos los jobs: `America/Argentina/Cordoba`.
 
 | Job (Hangfire, recurrente) | Cuándo | Qué hace |
 |---|---|---|
-| `formio-recordatorios-dia` | todos los días 00:05 | Crea los recordatorios del día (peso; gym si el día tiene rutina; comidas) y recalcula la racha |
+| `formio-recordatorios-dia` | todos los días 00:05 | Crea los recordatorios del día (peso; gym si el día tiene rutina; comidas; `cinta` y `cintaSeguimiento` si es día de daily con cinta) y recalcula las rachas de gym y de actividad |
 | `formio-verificar-peso` | todos los días a `HoraLimitePeso` (default 10:00) | Si no hay peso hoy: notificación "No cargaste el peso de hoy" |
 | `formio-verificar-gym` | los días de gym y de cardio, `HoraGym` + 2 h | Si hoy tocaba entrenar y no hay sesión completada: "Hoy tocaba gym" |
 | `formio-verificar-comidas` | todos los días 21:00 | Si hay menos de 2 comidas: recordatorio de comidas |
+| `formio-aviso-cinta` | los días de daily, `HoraDaily` − 5 min (default 09:25) | Si no hay sesión de cinta hoy: "En 5 min arranca la daily: subite a la cinta", con el objetivo del día |
+| `formio-seguimiento-cinta` | los días de daily, `HoraDaily` + 2 h (default 11:30) | Si sigue sin sesión: recordatorio suave "¿Caminaste en la daily?" |
+
+- Los dos jobs de cinta solo existen si `TieneCinta` es `true` y hay al menos un día de daily; si no, se borran.
+- Horarios límite: si la daily es antes de las 00:05 el aviso queda a las 00:00, y el seguimiento tiene tope 23:59
+  (no se pasan de día).
+- **Demora en el celular:** la app trae los recordatorios cada 15 min o más (WorkManager), así que el aviso de los
+  5 minutos antes puede llegar con la daily ya empezada. Para que llegue a horario, la app puede agendar una alarma
+  local a `horaDaily` − 5 min con los datos del perfil; el recordatorio de la API queda como respaldo.
+- Racha de actividad: días seguidos con cinta o gym completado. Son días programados los de daily (con cinta) y los de
+  entrenamiento del plan; un día no programado sin actividad no corta la racha. Hoy no la corta hasta que termine.
 
 - Estados del recordatorio: `pendiente` → `cumplido` (lo marca el handler del evento) o `notificado` (lo marca el job y crea la notificación).
 - Si la acción se hace después de notificado, el recordatorio pasa igual a `cumplido`.
@@ -429,7 +533,13 @@ En GitHub algunos secrets tienen otro nombre (`DB_CONNECTION`, `JWT_KEY`, `IA_UR
 escribe con los nombres de esta tabla (ver [CI/CD](#9-cicd)).
 
 Configuración no secreta (appsettings o variables): `Minio:Bucket` (`formio-ejercicios`), `Minio:UsarSsl` (`false`),
-`Minio:UrlPublica` (`https://formio.canchayasoft.com/media`), `Jwt:MinutosAccess` (60), `Jwt:DiasRefresh` (30), `TZ`.
+`Minio:UrlPublica` (`https://formio.canchayasoft.com/media`), `Jwt:MinutosAccess` (60), `Jwt:DiasRefresh` (30), `TZ`,
+`DataProtection:Directorio` (`/app/keys` en producción; vacío en desarrollo = default de ASP.NET).
+
+**DataProtection.** Las keys se persisten en `/app/keys`, montado desde `/opt/formio/keys` del VPS (dueño uid 1001,
+permisos 700; el deploy los ajusta en cada corrida), así no se regeneran en cada deploy. En Linux no hay cifrado de
+keys en reposo sin certificado: el aviso `No XML encryptor configured` de `XmlKeyManager` se baja a nivel `Error`
+porque la API no usa cookies ni antiforgery y las keys no protegen datos de negocio.
 
 ## 9. CI/CD
 
@@ -441,7 +551,7 @@ GitHub Actions, con el esquema de TallerYa.
 - **`deploy.yml`** — en cada push a `main` (y manual):
   1. `ci` (build y tests).
   2. Build y push a GHCR con `GHCR_USERNAME`/`GHCR_TOKEN`: `ghcr.io/<GHCR_USERNAME>/formio-api:<sha>` y `:latest`.
-  3. Copia `deploy/docker-compose.yml` a `/opt/formio` (scp) y entra por SSH (`VPS_HOST`, `VPS_PORT`, `VPS_USER`,
+  3. Copia `deploy/docker-compose.yml` y `deploy/importar-ejercicios.sh` a `/opt/formio` (scp) y entra por SSH (`VPS_HOST`, `VPS_PORT`, `VPS_USER`,
      `VPS_SSH_KEY`): `docker login ghcr.io` → genera `/opt/formio/.env` (permisos 600) desde los secrets →
      `docker compose pull` → aplica el esquema con `Formio.Db` (viene en la misma imagen, en `/app/db`:
      `docker compose run --rm --no-deps --entrypoint dotnet formio-api db/Formio.Db.dll`) → `docker compose up -d`.
@@ -471,7 +581,7 @@ GitHub Actions, con el esquema de TallerYa.
 
 | Servicio | Imagen | Puertos | Notas |
 |---|---|---|---|
-| `formio-api` | `${FORMIO_IMAGEN}` | `127.0.0.1:5090:8080` | `env_file: .env`, espera a MinIO sano |
+| `formio-api` | `${FORMIO_IMAGEN}` | `127.0.0.1:5090:8080` | `env_file: .env`, volumen `/opt/formio/keys:/app/keys` (DataProtection), espera a MinIO sano |
 | `formio-minio` | `ghcr.io/lucastabare/minio:RELEASE.2025-09-07T16-13-09Z` (el mismo espejo que TallerYa) | `127.0.0.1:9030:9000` (S3), `127.0.0.1:9031:9001` (consola) | volumen `/opt/formio/minio-data:/data`, healthcheck `mc ready local` |
 | `formio-minio-init` | la misma de MinIO | — | corre en cada `up`: `mc mb --ignore-existing formio-ejercicios` y `mc anonymous set download` |
 
@@ -754,6 +864,8 @@ muestra solo como texto: la app no busca recetas dentro del texto.
 - Canal `formio_recordatorios` ("Recordatorios", importancia alta). Tocar la notificación abre la pantalla:
   `peso` → Peso, `gym` → Gym, `comidas` → Comidas (otro tipo → lista de notificaciones), también con la app
   cerrada (espera a restaurar la sesión y después navega).
+- Tipos agregados por la API en la fase 9: `cinta` y `cintaSeguimiento`. Hasta que la app los mapee a la pantalla
+  de cinta, caen en "otro tipo" (lista de notificaciones).
 - Android puede demorar los trabajos periódicos en Doze o con ahorro de batería: los 15 min son un mínimo.
 
 ### Desarrollo

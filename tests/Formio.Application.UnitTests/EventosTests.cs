@@ -149,7 +149,7 @@ public sealed class EntrenamientoCompletadoTests
         final.Estado.Should().Be(EstadoSesion.Completada);
         final.DuracionMin.Should().Be(45);
         (await e.Leer(db => db.Recordatorios.SingleAsync(r => r.Tipo == TipoRecordatorio.Gym))).Estado.Should().Be(EstadoRecordatorio.Cumplido);
-        (await e.Leer(db => db.Rachas.SingleAsync())).Should().BeEquivalentTo(new { Tipo = TipoRacha.Gym, Actual = 1, Mejor = 1 });
+        (await e.Leer(db => db.Rachas.SingleAsync(r => r.Tipo == TipoRacha.Gym))).Should().BeEquivalentTo(new { Tipo = TipoRacha.Gym, Actual = 1, Mejor = 1 });
         (await e.Enviar(new VerificarRecordatorioComando(TipoRecordatorio.Gym))).Valor().Should().BeFalse();
     }
 
@@ -175,7 +175,8 @@ public sealed class EntrenamientoCompletadoTests
         await e.Enviar(new GenerarRecordatoriosDelDiaComando());
 
         (await e.Leer(db => db.Recordatorios.Select(r => r.Tipo).ToListAsync()))
-            .Should().BeEquivalentTo([TipoRecordatorio.Peso, TipoRecordatorio.Comidas]);
+            .Should().BeEquivalentTo([TipoRecordatorio.Peso, TipoRecordatorio.Comidas, TipoRecordatorio.Cinta, TipoRecordatorio.CintaSeguimiento],
+                "es un día hábil: hay daily con cinta, pero no gym");
     }
 }
 

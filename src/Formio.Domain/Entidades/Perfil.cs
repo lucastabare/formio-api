@@ -15,13 +15,17 @@ public sealed record DatosPerfil(
     IReadOnlyCollection<DayOfWeek> DiasGym,
     TimeOnly HoraGym,
     DayOfWeek? DiaCardio,
-    TimeOnly HoraLimitePeso);
+    TimeOnly HoraLimitePeso,
+    TimeOnly? HoraDaily = null,
+    IReadOnlyCollection<DayOfWeek>? DiasDaily = null,
+    bool? TieneCinta = null);
 
 public sealed class Perfil : Entidad
 {
     public static readonly TimeOnly HoraLimitePesoDefault = new(10, 0);
     public static readonly TimeOnly HoraGymDefault = new(19, 0);
     public static readonly TimeOnly HoraRecordatorioComidasDefault = new(21, 0);
+    public static readonly TimeOnly HoraDailyDefault = new(9, 30);
 
     private Perfil()
     {
@@ -51,9 +55,24 @@ public sealed class Perfil : Entidad
 
     public TimeOnly HoraRecordatorioComidas { get; private set; } = HoraRecordatorioComidasDefault;
 
+    public TimeOnly HoraDaily { get; private set; } = HoraDailyDefault;
+
+    public string DiasDailyTexto { get; private set; } =
+        Serializar([DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday]);
+
+    public bool TieneCinta { get; private set; } = true;
+
+    /// <summary>Peso de partida cargado a mano. Si es null, el inicial es el primer pesaje.</summary>
+    public decimal? PesoInicialManualKg { get; private set; }
+
+    public DateOnly? FechaPesoInicialManual { get; private set; }
+
     public decimal? PesoActualKg { get; private set; }
 
+    /// <summary>Peso inicial efectivo: el manual si está, si no el primer pesaje.</summary>
     public decimal? PesoInicialKg { get; private set; }
+
+    public DateOnly? FechaPesoInicial { get; private set; }
 
     public decimal? PesoMinimoKg { get; private set; }
 
@@ -79,6 +98,10 @@ public sealed class Perfil : Entidad
 
     public IReadOnlyList<DayOfWeek> DiasGym => Deserializar(DiasGymTexto);
 
+    public IReadOnlyList<DayOfWeek> DiasDaily => Deserializar(DiasDailyTexto);
+
+    public bool EsDiaDaily(DateOnly fecha) => TieneCinta && DiasDaily.Contains(fecha.DayOfWeek);
+
     public bool EstaCompleto => Edad is not null && Sexo is not null && AlturaCm is not null;
 
     public static Perfil Crear(Guid usuarioId) => new() { UsuarioId = usuarioId };
@@ -95,13 +118,36 @@ public sealed class Perfil : Entidad
         HoraGym = datos.HoraGym;
         DiaCardio = datos.DiaCardio;
         HoraLimitePeso = datos.HoraLimitePeso;
+        HoraDaily = datos.HoraDaily ?? HoraDaily;
+        DiasDailyTexto = datos.DiasDaily is null ? DiasDailyTexto : Serializar(datos.DiasDaily);
+        TieneCinta = datos.TieneCinta ?? TieneCinta;
         Publicar(new PerfilActualizadoEvent(Id));
     }
 
-    public void ActualizarPesos(decimal? actualKg, decimal? inicialKg, decimal? minimoKg, DateTime ahora)
+    /// <summary>
+    /// Carga (o borra, con <paramref name="pesoKg"/> null) el peso de partida manual. El efectivo lo termina de
+    /// resolver el handler de <see cref="PerfilActualizadoEvent"/>, que conoce el primer pesaje.
+    /// </summary>
+    public void DefinirPesoInicial(decimal? pesoKg, DateOnly? fecha)
+    {
+        PesoInicialManualKg = pesoKg is null ? null : Math.Round(pesoKg.Value, 2);
+        FechaPesoInicialManual = pesoKg is null ? null : fecha;
+        if (PesoInicialManualKg is not null)
+        {
+            PesoInicialKg = PesoInicialManualKg;
+            FechaPesoInicial = FechaPesoInicialManual;
+        }
+
+        Publicar(new PerfilActualizadoEvent(Id));
+    }
+
+    /// <param name="primerPesajeKg">Peso del primer pesaje; se usa como inicial si no hay uno manual.</param>
+    public void ActualizarPesos(
+        decimal? actualKg, decimal? primerPesajeKg, decimal? minimoKg, DateTime ahora, DateOnly? fechaPrimerPesaje = null)
     {
         PesoActualKg = actualKg;
-        PesoInicialKg = inicialKg;
+        PesoInicialKg = PesoInicialManualKg ?? primerPesajeKg;
+        FechaPesoInicial = PesoInicialManualKg is null ? (primerPesajeKg is null ? null : fechaPrimerPesaje) : FechaPesoInicialManual;
         PesoMinimoKg = minimoKg;
         Recalcular(ahora);
     }
