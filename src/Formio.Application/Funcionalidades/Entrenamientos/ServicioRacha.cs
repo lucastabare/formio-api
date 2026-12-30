@@ -8,18 +8,17 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Formio.Application.Funcionalidades.Entrenamientos;
 
-public sealed class ServicioRacha(IFormioDbContext db, IReloj reloj)
+public sealed class ServicioRacha(IFormioDbContext db, IReloj reloj, IUsuarioActual usuario)
 {
     public async Task<Racha> RecalcularAsync(CancellationToken ct)
     {
         var hoy = reloj.Hoy;
-        var perfil = await db.PerfilAsync(ct);
-        var plan = await db.PlanesEntrenamiento.AsNoTracking()
-            .Where(p => p.Activo).OrderByDescending(p => p.FechaCreacion).FirstOrDefaultAsync(ct);
+        var perfil = await db.PerfilAsync(usuario.Id, ct);
+        var plan = await db.PlanActivoAsync(usuario.Id, ct);
 
         var limite = hoy.AddDays(-CalculadoraRacha.DiasMaximos);
         var completadas = await db.SesionesEntrenamiento.AsNoTracking()
-            .Where(s => s.Estado == EstadoSesion.Completada && s.Fecha >= limite && s.Fecha <= hoy)
+            .Where(s => s.UsuarioId == usuario.Id && s.Estado == EstadoSesion.Completada && s.Fecha >= limite && s.Fecha <= hoy)
             .Select(s => s.Fecha)
             .Distinct()
             .ToListAsync(ct);
@@ -37,18 +36,17 @@ public sealed class ServicioRacha(IFormioDbContext db, IReloj reloj)
     public async Task<Racha> RecalcularActividadAsync(CancellationToken ct)
     {
         var hoy = reloj.Hoy;
-        var perfil = await db.PerfilAsync(ct);
-        var plan = await db.PlanesEntrenamiento.AsNoTracking()
-            .Where(p => p.Activo).OrderByDescending(p => p.FechaCreacion).FirstOrDefaultAsync(ct);
+        var perfil = await db.PerfilAsync(usuario.Id, ct);
+        var plan = await db.PlanActivoAsync(usuario.Id, ct);
 
         var limite = hoy.AddDays(-CalculadoraRacha.DiasMaximos);
         var gym = await db.SesionesEntrenamiento.AsNoTracking()
-            .Where(s => s.Estado == EstadoSesion.Completada && s.Fecha >= limite && s.Fecha <= hoy)
+            .Where(s => s.UsuarioId == usuario.Id && s.Estado == EstadoSesion.Completada && s.Fecha >= limite && s.Fecha <= hoy)
             .Select(s => s.Fecha)
             .Distinct()
             .ToListAsync(ct);
         var cinta = await db.SesionesCinta.AsNoTracking()
-            .Where(s => s.Fecha >= limite && s.Fecha <= hoy)
+            .Where(s => s.UsuarioId == usuario.Id && s.Fecha >= limite && s.Fecha <= hoy)
             .Select(s => s.Fecha)
             .Distinct()
             .ToListAsync(ct);
@@ -68,12 +66,12 @@ public sealed class ServicioRacha(IFormioDbContext db, IReloj reloj)
         var diaCardio = perfil?.DiaCardio;
         return plan is null
             ? d => diasGym.Contains(d.DayOfWeek)
-            : d => CalendarioPlan.EsDiaDeEntrenamiento(d, plan.FechaInicio, diasGym, diaCardio);
+            : d => plan.EsDiaDeEntrenamiento(d, diasGym, diaCardio);
     }
 
     private async Task<Racha> GuardarAsync(TipoRacha tipo, ResultadoRacha resultado, CancellationToken ct)
     {
-        var racha = await db.Rachas.FirstOrDefaultAsync(r => r.Tipo == tipo, ct);
+        var racha = await db.Rachas.FirstOrDefaultAsync(r => r.UsuarioId == usuario.Id && r.Tipo == tipo, ct);
         if (racha is null)
         {
             racha = Racha.Crear(tipo);

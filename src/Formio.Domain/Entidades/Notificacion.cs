@@ -3,7 +3,7 @@ using Formio.Domain.Enums;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class Notificacion : Entidad
+public sealed class Notificacion : EntidadDeUsuario
 {
     private Notificacion()
     {

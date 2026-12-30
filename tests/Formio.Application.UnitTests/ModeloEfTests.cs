@@ -22,7 +22,11 @@ public sealed partial class ModeloEfTests
 
     [Fact]
     public void Los_scripts_declaran_las_claves_esperadas() =>
-        ClavesDeLosScripts().Should().HaveCount(11).And.Contain(new ClaveForanea("Perfiles", "UsuarioId", "Usuarios", "CASCADE"));
+        ClavesDeLosScripts().Should().HaveCount(32)
+            .And.Contain(new ClaveForanea("Perfiles", "UsuarioId", "Usuarios", "CASCADE"))
+            .And.Contain(new ClaveForanea("Pesajes", "UsuarioId", "Usuarios", "CASCADE"))
+            .And.Contain(new ClaveForanea("Usuarios", "ProfeId", "Usuarios", "SET NULL"))
+            .And.Contain(new ClaveForanea("UsuarioRoles", "RolId", "Roles", "RESTRICT"));
 
     private static List<ClaveForanea> ClavesDelModelo()
     {

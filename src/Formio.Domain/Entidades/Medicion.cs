@@ -13,7 +13,7 @@ public sealed record DatosMedicion(
     decimal? MusloCm,
     string? Nota);
 
-public sealed class Medicion : Entidad
+public sealed class Medicion : EntidadDeUsuario
 {
     private Medicion()
     {

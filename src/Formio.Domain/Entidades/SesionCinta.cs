@@ -5,7 +5,7 @@ using Formio.Domain.Eventos;
 namespace Formio.Domain.Entidades;
 
 /// <summary>Caminata en la cinta de casa (durante las dailys).</summary>
-public sealed class SesionCinta : Entidad
+public sealed class SesionCinta : EntidadDeUsuario
 {
     private SesionCinta()
     {

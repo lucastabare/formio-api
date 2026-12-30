@@ -19,10 +19,13 @@ public sealed class OpcionesIa
     public bool EstaConfigurado => !string.IsNullOrWhiteSpace(Url) && !string.IsNullOrWhiteSpace(ApiKey);
 }
 
-public sealed class ClienteTallerYaIa(HttpClient http, OpcionesIa opciones, ILogger<ClienteTallerYaIa> logger) : IClienteIa
+public sealed class ClienteTallerYaIa(HttpClient http, OpcionesIa opciones, ILogger<ClienteTallerYaIa> logger, IUsuarioActual? usuario = null)
+    : IClienteIa
 {
     public const string HeaderToken = "X-Servicio-Token";
     public const string HeaderTrace = "X-Trace-Id";
+
+    public const string HeaderUsuario = "X-Usuario-Id";
     public const string RutaCoach = "v1/formio/coach";
     public const string RutaEstimar = "v1/formio/comidas/estimar";
     public const string RutaTraducir = "v1/formio/traducir";
@@ -190,6 +193,12 @@ public sealed class ClienteTallerYaIa(HttpClient http, OpcionesIa opciones, ILog
         var mensaje = new HttpRequestMessage(HttpMethod.Post, ruta) { Content = JsonContent.Create(cuerpo, options: Json) };
         mensaje.Headers.Add(HeaderToken, opciones.ApiKey);
         mensaje.Headers.Add(HeaderTrace, Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N"));
+        if (usuario is { Autenticado: true })
+        {
+            // Rate limit por usuario de taller-ya-ia (los jobs sin usuario, como la traducción, no lo mandan).
+            mensaje.Headers.Add(HeaderUsuario, usuario.Id.ToString());
+        }
+
         return mensaje;
     }
 

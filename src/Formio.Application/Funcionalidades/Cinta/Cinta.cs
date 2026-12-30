@@ -73,7 +73,7 @@ public sealed record HistorialCintaDto(
     int TotalMinutos,
     decimal TotalKcal);
 
-public sealed record ObtenerHistorialCintaConsulta(DateOnly? Desde, DateOnly? Hasta) : IRequest<Result<HistorialCintaDto>>;
+public sealed record ObtenerHistorialCintaConsulta(DateOnly? Desde, DateOnly? Hasta) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<HistorialCintaDto>>;
 
 public sealed class ObtenerHistorialCintaValidador : AbstractValidator<ObtenerHistorialCintaConsulta>
 {
@@ -86,7 +86,7 @@ public sealed class ObtenerHistorialCintaValidador : AbstractValidator<ObtenerHi
     }
 }
 
-public sealed class ObtenerHistorialCintaHandler(IFormioDbContext db, ServicioCinta cinta, IReloj reloj)
+public sealed class ObtenerHistorialCintaHandler(IFormioDbContext db, ServicioCinta cinta, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<ObtenerHistorialCintaConsulta, Result<HistorialCintaDto>>
 {
     public const int DiasPorDefecto = 30;
@@ -100,7 +100,7 @@ public sealed class ObtenerHistorialCintaHandler(IFormioDbContext db, ServicioCi
 
         // Se cargan las semanas enteras para que los totales por semana no queden cortados por el rango.
         var sesiones = (await db.SesionesCinta.AsNoTracking()
-                .Where(s => s.Fecha >= lunes && s.Fecha <= finSemana)
+                .Where(s => s.UsuarioId == usuario.Id && s.Fecha >= lunes && s.Fecha <= finSemana)
                 .ToListAsync(cancellationToken))
             .OrderBy(s => s.FechaHoraInicio)
             .ToList();
@@ -146,14 +146,14 @@ public sealed class ActualizarRachaActividadHandler(ServicioRacha racha)
 }
 
 /// <summary>Con la caminata hecha, el aviso de la daily y el seguimiento del día quedan cumplidos.</summary>
-public sealed class MarcarRecordatorioCintaCumplidoHandler(IFormioDbContext db, ServicioRecordatorios recordatorios)
+public sealed class MarcarRecordatorioCintaCumplidoHandler(IFormioDbContext db, ServicioRecordatorios recordatorios, IUsuarioActual usuario)
     : INotificationHandler<CintaRegistradaEvent>
 {
     public async Task Handle(CintaRegistradaEvent notification, CancellationToken cancellationToken)
     {
-        var perfil = await db.PerfilAsync(cancellationToken);
+        var perfil = await db.PerfilAsync(usuario.Id, cancellationToken);
         var hayRecordatorios = await db.Recordatorios.AnyAsync(
-            r => r.Fecha == notification.Fecha && (r.Tipo == TipoRecordatorio.Cinta || r.Tipo == TipoRecordatorio.CintaSeguimiento),
+            r => r.UsuarioId == usuario.Id && r.Fecha == notification.Fecha && (r.Tipo == TipoRecordatorio.Cinta || r.Tipo == TipoRecordatorio.CintaSeguimiento),
             cancellationToken);
         if (perfil is null || (!perfil.EsDiaDaily(notification.Fecha) && !hayRecordatorios))
         {

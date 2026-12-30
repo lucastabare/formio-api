@@ -3,6 +3,8 @@
   "orden": {
     "Tables": [
       "Usuarios",
+      "Roles",
+      "UsuarioRoles",
       "RefreshTokens",
       "Perfiles",
       "AlimentosNoConsumidos",
@@ -14,6 +16,10 @@
       "ComidaItems",
       "ResumenesDiarios",
       "Ejercicios",
+      "Plantillas",
+      "PlantillaSemanas",
+      "PlantillaRutinas",
+      "PlantillaEjercicios",
       "PlanesEntrenamiento",
       "RutinasPlan",
       "RutinaEjercicios",
@@ -24,7 +30,8 @@
       "Notificaciones",
       "Recordatorios",
       "ConversacionesCoach",
-      "MensajesCoach"
+      "MensajesCoach",
+      "NotasAlumno"
     ],
     "Views": ["vw_HistorialEjercicio"],
     "PostDeploy": ["Alimentos", "AlimentosNoConsumidos"]

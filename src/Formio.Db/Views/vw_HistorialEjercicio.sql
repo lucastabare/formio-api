@@ -1,5 +1,6 @@
 CREATE OR REPLACE VIEW `vw_HistorialEjercicio` AS
 SELECT
+    s.`UsuarioId`                                                           AS `UsuarioId`,
     se.`EjercicioId`                                                        AS `EjercicioId`,
     s.`Id`                                                                  AS `SesionId`,
     s.`Fecha`                                                               AS `Fecha`,
@@ -10,4 +11,4 @@ SELECT
 FROM `SeriesEntrenamiento` se
 INNER JOIN `SesionesEntrenamiento` s ON s.`Id` = se.`SesionId`
 WHERE s.`Estado` = 2 AND se.`EjercicioId` IS NOT NULL
-GROUP BY se.`EjercicioId`, s.`Id`, s.`Fecha`;
+GROUP BY s.`UsuarioId`, se.`EjercicioId`, s.`Id`, s.`Fecha`;

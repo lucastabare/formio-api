@@ -79,11 +79,11 @@ public sealed class RegistrarMedicionHandler(IFormioDbContext db, IReloj reloj)
 
 public sealed record EliminarMedicionComando(Guid Id) : IRequest<Result>;
 
-public sealed class EliminarMedicionHandler(IFormioDbContext db) : IRequestHandler<EliminarMedicionComando, Result>
+public sealed class EliminarMedicionHandler(IFormioDbContext db, IUsuarioActual usuario) : IRequestHandler<EliminarMedicionComando, Result>
 {
     public async Task<Result> Handle(EliminarMedicionComando request, CancellationToken cancellationToken)
     {
-        var medicion = await db.Mediciones.FirstOrDefaultAsync(m => m.Id == request.Id, cancellationToken);
+        var medicion = await db.Mediciones.FirstOrDefaultAsync(m => m.Id == request.Id && m.UsuarioId == usuario.Id, cancellationToken);
         if (medicion is null)
         {
             return Error.NoEncontrado(CodigosError.MedicionNoEncontrada, "No existe esa medición.");
@@ -92,10 +92,10 @@ public sealed class EliminarMedicionHandler(IFormioDbContext db) : IRequestHandl
         db.Mediciones.Remove(medicion);
         await db.SaveChangesAsync(cancellationToken);
 
-        var perfil = await db.PerfilAsync(cancellationToken);
+        var perfil = await db.PerfilAsync(usuario.Id, cancellationToken);
         if (perfil is not null)
         {
-            var ultima = await db.Mediciones.AsNoTracking().OrderByDescending(m => m.Fecha)
+            var ultima = await db.Mediciones.AsNoTracking().Where(m => m.UsuarioId == usuario.Id).OrderByDescending(m => m.Fecha)
                 .Select(m => m.PorcentajeGrasa).FirstOrDefaultAsync(cancellationToken);
             perfil.AplicarPorcentajeGrasa(ultima);
             await db.SaveChangesAsync(cancellationToken);
@@ -105,21 +105,21 @@ public sealed class EliminarMedicionHandler(IFormioDbContext db) : IRequestHandl
     }
 }
 
-public sealed record ListarMedicionesConsulta(DateOnly? Desde, DateOnly? Hasta) : IRequest<Result<IReadOnlyList<MedicionDto>>>;
+public sealed record ListarMedicionesConsulta(DateOnly? Desde, DateOnly? Hasta) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<IReadOnlyList<MedicionDto>>>;
 
-public sealed class ListarMedicionesHandler(ILectura lectura)
+public sealed class ListarMedicionesHandler(ILectura lectura, IUsuarioActual usuario)
     : IRequestHandler<ListarMedicionesConsulta, Result<IReadOnlyList<MedicionDto>>>
 {
     private const string Sql = """
         SELECT `Id`, `Fecha`, `CinturaCm`, `CuelloCm`, `CaderaCm`, `PechoCm`, `BrazoCm`, `MusloCm`, `PorcentajeGrasa`, `Nota`
         FROM `Mediciones`
-        WHERE (@Desde IS NULL OR `Fecha` >= @Desde) AND (@Hasta IS NULL OR `Fecha` <= @Hasta)
+        WHERE `UsuarioId` = @UsuarioId AND (@Desde IS NULL OR `Fecha` >= @Desde) AND (@Hasta IS NULL OR `Fecha` <= @Hasta)
         ORDER BY `Fecha` DESC
         """;
 
     public async Task<Result<IReadOnlyList<MedicionDto>>> Handle(ListarMedicionesConsulta request, CancellationToken cancellationToken)
     {
-        var filas = await lectura.ListarAsync<MedicionDto>(Sql, new { request.Desde, request.Hasta }, cancellationToken);
+        var filas = await lectura.ListarAsync<MedicionDto>(Sql, new { UsuarioId = usuario.Id, request.Desde, request.Hasta }, cancellationToken);
         return Result.Exito(filas);
     }
 }
@@ -130,7 +130,7 @@ public sealed class CalcularPorcentajeGrasaHandler(IFormioDbContext db)
     public async Task Handle(MedicionRegistradaEvent notification, CancellationToken cancellationToken)
     {
         var medicion = await db.Mediciones.FirstOrDefaultAsync(m => m.Id == notification.MedicionId, cancellationToken);
-        var perfil = await db.PerfilAsync(cancellationToken);
+        var perfil = medicion is null ? null : await db.PerfilAsync(medicion.UsuarioId, cancellationToken);
         if (medicion is null || perfil is null)
         {
             return;
@@ -143,7 +143,7 @@ public sealed class CalcularPorcentajeGrasaHandler(IFormioDbContext db)
         medicion.AplicarPorcentajeGrasa(porcentaje);
 
         var hayPosterior = await db.Mediciones.AsNoTracking()
-            .AnyAsync(m => m.Id != medicion.Id && m.Fecha > medicion.Fecha, cancellationToken);
+            .AnyAsync(m => m.UsuarioId == medicion.UsuarioId && m.Id != medicion.Id && m.Fecha > medicion.Fecha, cancellationToken);
         if (!hayPosterior)
         {
             perfil.AplicarPorcentajeGrasa(porcentaje);

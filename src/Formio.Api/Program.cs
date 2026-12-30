@@ -1,4 +1,3 @@
-using System.Threading.RateLimiting;
 using Formio.Api.Configuracion;
 using Formio.Api.Middlewares;
 using Formio.Api.Modelos;
@@ -7,10 +6,8 @@ using Formio.Domain.Comunes;
 using Formio.Infrastructure;
 using Formio.Infrastructure.Configuracion;
 using Formio.Infrastructure.Seguridad;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -52,46 +49,7 @@ builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(o => o.I
         contexto.HttpContext.TraceIdentifier));
 });
 
-builder.Services
-    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(o =>
-    {
-        var jwt = new OpcionesJwt { Secreto = Secretos.Leer(builder.Configuration, Secretos.JwtSecret)! };
-        o.MapInboundClaims = false;
-        o.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidIssuer = OpcionesJwt.Emisor,
-            ValidAudience = OpcionesJwt.Audiencia,
-            IssuerSigningKey = jwt.Clave(),
-            ValidateIssuerSigningKey = true,
-            ClockSkew = TimeSpan.FromSeconds(30)
-        };
-        o.Events = new JwtBearerEvents
-        {
-            OnChallenge = async contexto =>
-            {
-                contexto.HandleResponse();
-                var expirado = contexto.AuthenticateFailure is SecurityTokenExpiredException;
-                await EscritorErrores.EscribirAsync(
-                    contexto.HttpContext,
-                    StatusCodes.Status401Unauthorized,
-                    expirado ? CodigosError.TokenExpirado : CodigosError.NoAutenticado,
-                    expirado ? "El token venció. Renovalo con /api/auth/refresh." : "Iniciá sesión para continuar.");
-            }
-        };
-    });
-builder.Services.AddAuthorization();
-
-builder.Services.AddRateLimiter(o =>
-{
-    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    o.AddPolicy("login", contexto => RateLimitPartition.GetFixedWindowLimiter(
-        contexto.Connection.RemoteIpAddress?.ToString() ?? "desconocida",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
-    o.OnRejected = (contexto, _) => new ValueTask(EscritorErrores.EscribirAsync(
-        contexto.HttpContext, StatusCodes.Status429TooManyRequests, CodigosError.DemasiadosIntentos,
-        "Demasiados intentos. Esperá un minuto."));
-});
+builder.Services.AgregarSeguridadApi(new OpcionesJwt { Secreto = Secretos.Leer(builder.Configuration, Secretos.JwtSecret)! });
 
 builder.Services.AddHealthChecks().AddCheck<ChequeoBaseDatos>("mysql", tags: ["ready"]);
 
@@ -118,9 +76,7 @@ app.UseWhen(
     contexto => !(app.Environment.IsDevelopment() && contexto.Request.Path.StartsWithSegments("/swagger")),
     rama => rama.UseMiddleware<ApiKeyMiddleware>(Secretos.Leer(app.Configuration, Secretos.ApiKey)!));
 
-app.UseRateLimiter();
-app.UseAuthentication();
-app.UseAuthorization();
+app.UsarSeguridadApi();
 app.MapControllers();
 
 app.Run();

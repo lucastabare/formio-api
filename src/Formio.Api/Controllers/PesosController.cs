@@ -1,11 +1,14 @@
+using Formio.Api.Configuracion;
 using Formio.Api.Modelos;
 using Formio.Application.Funcionalidades.Balanza;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Formio.Api.Controllers;
 
 [Route("api/pesos")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class PesosController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpPost]

@@ -187,7 +187,7 @@ public sealed class RitmoYPesoInicialTests
     [Fact]
     public void Resumen_diario_guarda_lo_quemado()
     {
-        var resumen = ResumenDiario.Crear(Hoy);
+        var resumen = ResumenDiario.Crear(Guid.NewGuid(), Hoy);
         resumen.ActualizarActividad(63.84m, 350m, Ahora);
 
         resumen.Should().BeEquivalentTo(new { KcalQuemadasCinta = 63.84m, KcalQuemadasGym = 350m, KcalQuemadas = 413.84m });

@@ -22,11 +22,11 @@ public sealed class ModificarPesoValidador : AbstractValidator<ModificarPesoComa
     }
 }
 
-public sealed class ModificarPesoHandler(IFormioDbContext db) : IRequestHandler<ModificarPesoComando, Result<PesajeDto>>
+public sealed class ModificarPesoHandler(IFormioDbContext db, IUsuarioActual usuario) : IRequestHandler<ModificarPesoComando, Result<PesajeDto>>
 {
     public async Task<Result<PesajeDto>> Handle(ModificarPesoComando request, CancellationToken cancellationToken)
     {
-        var pesaje = await db.Pesajes.FirstOrDefaultAsync(p => p.Id == request.Id, cancellationToken);
+        var pesaje = await db.Pesajes.FirstOrDefaultAsync(p => p.Id == request.Id && p.UsuarioId == usuario.Id, cancellationToken);
         if (pesaje is null)
         {
             return Error.NoEncontrado(CodigosError.PesajeNoEncontrado, "No existe ese pesaje.");

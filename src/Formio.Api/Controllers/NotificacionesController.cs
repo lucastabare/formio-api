@@ -1,12 +1,15 @@
+using Formio.Api.Configuracion;
 using Formio.Application.Funcionalidades.Logros;
 using Formio.Application.Funcionalidades.Notificaciones;
 using Formio.Application.Funcionalidades.Recordatorios;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Formio.Api.Controllers;
 
 [Route("api/notificaciones")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class NotificacionesController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpGet]
@@ -24,6 +27,7 @@ public sealed class NotificacionesController(ISender mediador) : FormioBaseContr
 }
 
 [Route("api/recordatorios")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class RecordatoriosController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpGet("pendientes")]
@@ -34,6 +38,7 @@ public sealed class RecordatoriosController(ISender mediador) : FormioBaseContro
 }
 
 [Route("api/logros")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class LogrosController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpGet]

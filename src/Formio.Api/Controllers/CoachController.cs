@@ -1,10 +1,13 @@
+using Formio.Api.Configuracion;
 using Formio.Application.Funcionalidades.Coach;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Formio.Api.Controllers;
 
 [Route("api/coach")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class CoachController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpPost("mensaje")]

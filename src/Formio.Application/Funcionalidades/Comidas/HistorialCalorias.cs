@@ -38,7 +38,7 @@ public sealed record HistorialCaloriasDto(
     int DiasConRegistro,
     int DiasTotales);
 
-public sealed record HistorialCaloriasConsulta(DateOnly? Desde, DateOnly? Hasta) : IRequest<Result<HistorialCaloriasDto>>;
+public sealed record HistorialCaloriasConsulta(DateOnly? Desde, DateOnly? Hasta) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<HistorialCaloriasDto>>;
 
 public sealed class HistorialCaloriasValidador : AbstractValidator<HistorialCaloriasConsulta>
 {
@@ -63,7 +63,7 @@ public sealed class ResumenHistorialFila
     public decimal KcalQuemadasGym { get; init; }
 }
 
-public sealed class HistorialCaloriasHandler(ILectura lectura, IReloj reloj)
+public sealed class HistorialCaloriasHandler(ILectura lectura, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<HistorialCaloriasConsulta, Result<HistorialCaloriasDto>>
 {
     public const int DiasMaximos = 366;
@@ -73,15 +73,15 @@ public sealed class HistorialCaloriasHandler(ILectura lectura, IReloj reloj)
         SELECT `Fecha`, `KcalConsumidas`, `ProteinaG`, `CantidadComidas`, `KcalObjetivo`, `ProteinaObjetivoG`,
                `KcalQuemadasCinta`, `KcalQuemadasGym`
         FROM `ResumenesDiarios`
-        WHERE `Fecha` BETWEEN @Desde AND @Hasta
+        WHERE `UsuarioId` = @UsuarioId AND `Fecha` BETWEEN @Desde AND @Hasta
         """;
 
     public async Task<Result<HistorialCaloriasDto>> Handle(HistorialCaloriasConsulta request, CancellationToken cancellationToken)
     {
         var hasta = request.Hasta ?? reloj.Hoy;
         var desde = request.Desde ?? hasta.AddDays(-(DiasPorDefecto - 1));
-        var filas = await lectura.ListarAsync<ResumenHistorialFila>(Sql, new { Desde = desde, Hasta = hasta }, cancellationToken);
-        var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, null, cancellationToken);
+        var filas = await lectura.ListarAsync<ResumenHistorialFila>(Sql, new { UsuarioId = usuario.Id, Desde = desde, Hasta = hasta }, cancellationToken);
+        var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, new { UsuarioId = usuario.Id }, cancellationToken);
         return Armar(desde, hasta, filas, perfil?.KcalObjetivo, perfil?.ProteinaObjetivoG);
     }
 

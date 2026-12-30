@@ -119,7 +119,7 @@ public sealed class CrearAlimentoValidador : AbstractValidator<CrearAlimentoComa
     }
 }
 
-public sealed class CrearAlimentoHandler(IFormioDbContext db) : IRequestHandler<CrearAlimentoComando, Result<AlimentoDto>>
+public sealed class CrearAlimentoHandler(IFormioDbContext db, IUsuarioActual usuario) : IRequestHandler<CrearAlimentoComando, Result<AlimentoDto>>
 {
     public async Task<Result<AlimentoDto>> Handle(CrearAlimentoComando request, CancellationToken cancellationToken)
     {
@@ -131,7 +131,7 @@ public sealed class CrearAlimentoHandler(IFormioDbContext db) : IRequestHandler<
 
         var alimento = Alimento.Crear(new DatosAlimento(
             nombre, request.Categoria, request.KcalPor100g, request.ProteinaPor100g, request.CarbohidratosPor100g,
-            request.GrasaPor100g, request.FibraPor100g, request.GramosPorUnidad, request.NombreUnidad), esPersonalizado: true);
+            request.GrasaPor100g, request.FibraPor100g, request.GramosPorUnidad, request.NombreUnidad), esPersonalizado: true, usuario.Id);
         db.Alimentos.Add(alimento);
         await db.SaveChangesAsync(cancellationToken);
         return AlimentoDto.Desde(alimento);

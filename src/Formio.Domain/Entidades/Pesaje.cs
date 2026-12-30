@@ -3,7 +3,7 @@ using Formio.Domain.Eventos;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class Pesaje : Entidad
+public sealed class Pesaje : EntidadDeUsuario
 {
     private Pesaje()
     {

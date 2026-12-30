@@ -21,6 +21,11 @@ public abstract class FormioBaseController(ISender mediador) : ControllerBase
             : Fallo(resultado.Error);
     }
 
+    protected IActionResult Responder<T>(Result<T> resultado, int estadoExito = StatusCodes.Status200OK) =>
+        resultado.EsExitoso
+            ? StatusCode(estadoExito, ApiResponse<T>.Exitosa(resultado.Value, HttpContext.TraceIdentifier))
+            : Fallo(resultado.Error);
+
     protected async Task<IActionResult> Enviar(IRequest<Result> solicitud, CancellationToken ct)
     {
         var resultado = await Mediador.Send(solicitud, ct);
@@ -38,6 +43,7 @@ public abstract class FormioBaseController(ISender mediador) : ControllerBase
         TipoError.NoEncontrado => StatusCodes.Status404NotFound,
         TipoError.Conflicto => StatusCodes.Status409Conflict,
         TipoError.NoDisponible => StatusCodes.Status503ServiceUnavailable,
+        TipoError.DemasiadasSolicitudes => StatusCodes.Status429TooManyRequests,
         _ => StatusCodes.Status500InternalServerError
     };
 }

@@ -25,9 +25,21 @@ public sealed class EnviarMensajeCoachHandler(
     IFormioDbContext db,
     IClienteIa ia,
     ConstructorContextoCoach constructor,
-    IReloj reloj) : IRequestHandler<EnviarMensajeCoachComando, Result<RespuestaCoachDto>>
+    IReloj reloj,
+    IUsuarioActual usuario,
+    OpcionesCoach opciones) : IRequestHandler<EnviarMensajeCoachComando, Result<RespuestaCoachDto>>
 {
     public const int MensajesDeHistorial = 10;
+
+    /// <summary>Mensajes que el usuario mandó hoy (hora de Córdoba), en todas sus conversaciones.</summary>
+    private Task<int> MensajesDeHoyAsync(CancellationToken ct)
+    {
+        var desde = reloj.Hoy.ToDateTime(TimeOnly.MinValue);
+        var hasta = desde.AddDays(1);
+        var conversaciones = db.ConversacionesCoach.Where(c => c.UsuarioId == usuario.Id).Select(c => c.Id);
+        return db.MensajesCoach.AsNoTracking()
+            .CountAsync(m => conversaciones.Contains(m.ConversacionId) && m.Rol == RolMensaje.Usuario && m.FechaHora >= desde && m.FechaHora < hasta, ct);
+    }
 
     public async Task<Result<RespuestaCoachDto>> Handle(EnviarMensajeCoachComando request, CancellationToken cancellationToken)
     {
@@ -36,11 +48,16 @@ public sealed class EnviarMensajeCoachHandler(
             return Error.NoDisponible(CodigosError.IaNoDisponible, "El coach no está disponible: falta configurar la IA.");
         }
 
+        if (!usuario.EsAdmin && await MensajesDeHoyAsync(cancellationToken) >= opciones.LimiteDiario)
+        {
+            return Error.DemasiadasSolicitudes(CodigosError.LimiteCoach, "Llegaste al límite de mensajes de hoy. Mañana seguimos.");
+        }
+
         ConversacionCoach? conversacion = null;
         var historial = new List<MensajeHistorialIa>();
         if (request.ConversacionId is { } id)
         {
-            conversacion = await db.ConversacionesCoach.FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
+            conversacion = await db.ConversacionesCoach.FirstOrDefaultAsync(c => c.Id == id && c.UsuarioId == usuario.Id, cancellationToken);
             if (conversacion is null)
             {
                 return Error.NoEncontrado(CodigosError.ConversacionNoEncontrada, "No existe esa conversación.");
@@ -78,21 +95,22 @@ public sealed class EnviarMensajeCoachHandler(
     }
 }
 
-public sealed class ConstructorContextoCoach(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+public sealed class ConstructorContextoCoach(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj, IUsuarioActual usuario)
 {
     public async Task<ContextoCoachIa> ConstruirAsync(CancellationToken ct)
     {
         var hoy = reloj.Hoy;
-        var perfil = await db.PerfilAsync(ct);
-        var noConsumidos = await db.AlimentosNoConsumidos.AsNoTracking().OrderBy(a => a.Orden).ToListAsync(ct);
+        var uid = usuario.Id;
+        var perfil = await db.PerfilAsync(uid, ct);
+        var noConsumidos = await db.AlimentosNoConsumidos.AsNoTracking().Where(a => a.UsuarioId == uid).OrderBy(a => a.Orden).ToListAsync(ct);
         var desde = hoy.AddDays(-21);
-        var pesajes = await db.Pesajes.AsNoTracking().Where(p => p.Fecha >= desde)
+        var pesajes = await db.Pesajes.AsNoTracking().Where(p => p.UsuarioId == uid && p.Fecha >= desde)
             .Select(p => new { p.FechaHora, p.PesoKg }).ToListAsync(ct);
         var tendencia = AnalizadorPesos.TendenciaSemanal(AnalizadorPesos.Diarios(pesajes.Select(p => (p.FechaHora, p.PesoKg))));
-        var resumen = await db.ResumenesDiarios.AsNoTracking().FirstOrDefaultAsync(r => r.Fecha == hoy, ct);
-        var tiposHoy = await db.Comidas.AsNoTracking().Where(c => c.Fecha == hoy).OrderBy(c => c.Tipo).Select(c => c.Tipo).ToListAsync(ct);
+        var resumen = await db.ResumenesDiarios.AsNoTracking().FirstOrDefaultAsync(r => r.UsuarioId == uid && r.Fecha == hoy, ct);
+        var tiposHoy = await db.Comidas.AsNoTracking().Where(c => c.UsuarioId == uid && c.Fecha == hoy).OrderBy(c => c.Tipo).Select(c => c.Tipo).ToListAsync(ct);
         var rutina = await rutinas.ResolverAsync(hoy, ct);
-        var racha = await db.Rachas.AsNoTracking().FirstOrDefaultAsync(r => r.Tipo == TipoRacha.Gym, ct);
+        var racha = await db.Rachas.AsNoTracking().FirstOrDefaultAsync(r => r.UsuarioId == uid && r.Tipo == TipoRacha.Gym, ct);
 
         return new ContextoCoachIa(
             hoy,
@@ -167,13 +185,13 @@ public sealed class ConversacionResumenDto
 
 public sealed record ListarConversacionesConsulta : IRequest<Result<IReadOnlyList<ConversacionResumenDto>>>;
 
-public sealed class ListarConversacionesHandler(ILectura lectura)
+public sealed class ListarConversacionesHandler(ILectura lectura, IUsuarioActual usuario)
     : IRequestHandler<ListarConversacionesConsulta, Result<IReadOnlyList<ConversacionResumenDto>>>
 {
-    private const string Sql = "SELECT `Id`, `Titulo`, `FechaUltimoMensaje` FROM `ConversacionesCoach` ORDER BY `FechaUltimoMensaje` DESC LIMIT 100";
+    private const string Sql = "SELECT `Id`, `Titulo`, `FechaUltimoMensaje` FROM `ConversacionesCoach` WHERE `UsuarioId` = @UsuarioId ORDER BY `FechaUltimoMensaje` DESC LIMIT 100";
 
     public async Task<Result<IReadOnlyList<ConversacionResumenDto>>> Handle(ListarConversacionesConsulta request, CancellationToken cancellationToken) =>
-        Result.Exito(await lectura.ListarAsync<ConversacionResumenDto>(Sql, null, cancellationToken));
+        Result.Exito(await lectura.ListarAsync<ConversacionResumenDto>(Sql, new { UsuarioId = usuario.Id }, cancellationToken));
 }
 
 public sealed record MensajeCoachDto(Guid Id, RolMensaje Rol, string Texto, DateTime FechaHora, RecetaIa? Receta);
@@ -191,12 +209,14 @@ public sealed record ConversacionDto(Guid Id, string Titulo, IReadOnlyList<Mensa
 
 public sealed record ObtenerConversacionConsulta(Guid Id) : IRequest<Result<ConversacionDto>>;
 
-public sealed class ObtenerConversacionHandler(ILectura lectura) : IRequestHandler<ObtenerConversacionConsulta, Result<ConversacionDto>>
+public sealed class ObtenerConversacionHandler(ILectura lectura, IUsuarioActual usuario) : IRequestHandler<ObtenerConversacionConsulta, Result<ConversacionDto>>
 {
     public async Task<Result<ConversacionDto>> Handle(ObtenerConversacionConsulta request, CancellationToken cancellationToken)
     {
         var conversacion = await lectura.PrimeroAsync<ConversacionResumenDto>(
-            "SELECT `Id`, `Titulo`, `FechaUltimoMensaje` FROM `ConversacionesCoach` WHERE `Id` = @Id", new { request.Id }, cancellationToken);
+            "SELECT `Id`, `Titulo`, `FechaUltimoMensaje` FROM `ConversacionesCoach` WHERE `Id` = @Id AND `UsuarioId` = @UsuarioId",
+            new { request.Id, UsuarioId = usuario.Id },
+            cancellationToken);
         if (conversacion is null)
         {
             return Error.NoEncontrado(CodigosError.ConversacionNoEncontrada, "No existe esa conversación.");

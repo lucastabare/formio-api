@@ -14,20 +14,30 @@ Cada fase se especifica acá antes de codearse y se actualiza al terminarla con 
 | 7 | Dashboard | implementada |
 | 8 | CI/CD | implementada |
 | 9 | Peso de partida y progreso, historial de calorías, cinta en casa | implementada |
+| 10 | Multiusuario: roles, usuarios y auth (sección 12.1) | implementada |
+| 11 | Multiusuario: filtro por usuario y migración de datos (12.2) | implementada |
+| 12 | Ejercicios globales y propios (12.3) | implementada |
+| 13 | Plantillas por semanas (12.4) | implementada |
+| 14 | Asignación de planes (12.5) | implementada |
+| 15 | Seguimiento y notas (12.6) | implementada |
+| 16 | Recordatorios por usuario y límite del coach (12.7) | implementada |
+| 17 | Web de gestión `formio-web` (sección 13) | especificada |
+| 18 | App: cambios mínimos para multiusuario y descarga del APK (sección 14) | especificada |
 
 ---
 
 ## 1. Visión
 
-Formio es una API personal, de un solo usuario (el dueño), para seguir el descenso de peso:
+Formio nació como una API personal de un solo usuario (el dueño) y pasó a ser multiusuario (sección 12): alumnos
+con su profe y un admin. Sirve para seguir el descenso de peso:
 peso diario, comidas y calorías, mediciones corporales y gimnasio. Calcula los objetivos
 (TMB, TDEE, kcal y proteína), arma un plan de gimnasio de bajo impacto para principiante con
 sobrepeso, recuerda las cosas que faltan cargar y ofrece un coach IA que conoce el contexto del día.
 
-La consume una sola app Android (`formio-app`). La app nunca habla directo con la IA ni con MinIO:
-todo pasa por esta API.
+La consumen la app Android (`formio-app`, para alumnos) y la web de gestión (`formio-web`, para profes y admins,
+sección 13). Ninguna habla directo con la IA ni con MinIO: todo pasa por esta API.
 
-No hay registro, multiusuario ni panel web.
+No hay registro público: el admin crea profes y alumnos, y cada profe crea sus alumnos.
 
 ## 2. Arquitectura
 
@@ -1051,3 +1061,722 @@ keyPassword=...
 Actions → la corrida → Artifacts → `formio-<versión>-<n>.apk` (GitHub lo baja como `.zip`: descomprimir).
 En el teléfono, abrirlo y permitir "instalar apps desconocidas" para el navegador o gestor de archivos; o por USB:
 `adb install -r formio-<versión>-<n>.apk`.
+
+## 12. Multiusuario
+
+Formio pasa de ser la API de un solo dueño a atender a **alumnos** con su **profe**, más un **admin**. La app Android
+sigue igual para el alumno logueado y suma una web de gestión para profes y admins (`formio-web`, sección 13).
+Sin registro público: el admin crea profes y alumnos; el profe crea sus alumnos.
+
+**Decisiones generales**
+
+- **Usuario actual.** `IUsuarioActual` (scoped) expone `Id` y `Roles`. En HTTP lo completa el middleware de estado
+  de usuario a partir del JWT (y de la base: ver 12.1). Los jobs abren un scope por usuario y lo fijan a mano.
+  Los handlers de eventos corren en el mismo scope que el comando que los disparó.
+- **Filtro explícito en cada handler** (`.Where(x => x.UsuarioId == usuario.Id)` en EF y `WHERE UsuarioId = @UsuarioId`
+  en Dapper). No hay filtros globales de EF.
+- **`UsuarioId` en cada agregado raíz** con datos de un usuario: `Pesajes`, `Mediciones`, `Logros`, `Comidas`,
+  `ResumenesDiarios`, `PlanesEntrenamiento`, `SesionesEntrenamiento`, `SesionesCinta`, `Rachas`, `Recordatorios`,
+  `Notificaciones`, `ConversacionesCoach`, `AlimentosNoConsumidos` (además de `Perfiles` y `RefreshTokens`, que ya lo
+  tenían). Las tablas hijas (`ComidaItems`, `RutinasPlan`, `RutinaEjercicios`, `SeriesEntrenamiento`, `MensajesCoach`)
+  pertenecen al usuario por la FK a su padre y se filtran por él. Al guardar, una entidad nueva sin `UsuarioId` toma
+  la del usuario actual (si no hay usuario actual, falla).
+- Las unicidades pasan a ser por usuario: `ResumenesDiarios` (UsuarioId, Fecha) como PK, `Recordatorios`
+  (UsuarioId, Fecha, Tipo), `Rachas` (UsuarioId, Tipo).
+- **Alimentos** sigue siendo un catálogo compartido (son datos nutricionales, no personales): los personalizados
+  quedan visibles para todos y guardan `CreadoPorId`. Decisión para no duplicar el catálogo por alumno.
+- **Visibilidad**: Admin ve todo. Profe ve a sus alumnos (`Usuarios.ProfeId = profe`) y sus datos, sus plantillas y
+  ejercicios propios, más los globales. Alumno ve solo lo suyo. Un recurso de otro usuario responde **404** (no se
+  confirma que exista).
+
+### 12.1 Roles, usuarios y auth
+
+Tablas:
+
+| Tabla | Columnas | Notas |
+|---|---|---|
+| `Roles` | Id (INT), Nombre | Semilla fija: 1 `admin`, 2 `profe`, 3 `alumno` |
+| `UsuarioRoles` | UsuarioId, RolId | PK (UsuarioId, RolId). Un usuario puede tener varios roles |
+| `Usuarios` (+) | Nombre, Apellido, Telefono, Activo, DebeCambiarPassword, ProfeId (FK `Usuarios`, SET NULL), CreadoPorId, FechaDesactivacion | `FechaCreacion` es la fecha de alta. `ProfeId` solo para alumnos |
+
+- **Migración del dueño:** el usuario más antiguo queda con roles `admin` + `alumno`, `Activo = 1`,
+  `DebeCambiarPassword = 0` y `Nombre` = la parte del email antes de la `@` (se edita en Mi cuenta). El seed del dueño
+  lo sigue identificando como el usuario más antiguo y asegura esos roles en cada arranque.
+- **JWT:** además de `sub`, `email` y `jti` lleva un claim `rol` por rol (`admin`, `profe`, `alumno`) y
+  `dcp` (`true` si debe cambiar la contraseña). Policies: `SoloAdmin`, `AdminOProfe`, `Alumno`.
+- **Middleware de estado de usuario** (después de autenticar): lee de la base (caché en memoria de 30 s, invalidada al
+  cambiar el usuario) `Activo`, `DebeCambiarPassword` y los roles, así un cambio de rol o una desactivación aplica sin
+  esperar a que venza el token.
+  - Usuario desactivado o inexistente → **401 `USUARIO_DESACTIVADO`**.
+  - `DebeCambiarPassword` → **403 `DEBE_CAMBIAR_PASSWORD`** en todo salvo `POST /api/auth/cambiar-password`,
+    `GET /api/auth/yo` y `POST /api/auth/logout`.
+- **Contraseña temporal:** 12 caracteres de `ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789` (sin 0/O/o, 1/l/I/i),
+  con al menos una minúscula, una mayúscula y un número, generada con `RandomNumberGenerator`. Se devuelve **una sola
+  vez** (en el alta o en el reseteo) y se guarda solo el hash. Marca `DebeCambiarPassword = true`.
+- **Reglas de contraseña nueva:** 8 a 128 caracteres, al menos una letra y un número, distinta de la actual.
+- **Desactivar:** `Activo = 0`, revoca todos los refresh tokens; el login responde 401 `USUARIO_DESACTIVADO` y el
+  refresh también. Activar lo vuelve a habilitar (sin cambiar la contraseña).
+- **Rate limit del login:** por IP, 10 por minuto (política de ASP.NET), y por email, 5 intentos fallidos cada 15 min
+  (contador en memoria; el login exitoso lo reinicia). Ambos → **429 `DEMASIADOS_INTENTOS`**.
+  - **IP real detrás del proxy (agregado en la fase 14):** `UseForwardedHeaders` con `ForwardLimit = 1` acepta
+    `X-Forwarded-For` solo si el pedido viene de loopback o de una red privada (`10/8`, `172.16/12`, `192.168/16`),
+    o sea de nginx, que entra por el gateway de Docker, o del BFF de la web en `formio-net`. Toma la última IP, la que
+    puso el proxy. Antes, todos los pedidos llegaban con la IP del gateway o del contenedor web y el cupo de 10 por minuto
+    era uno solo para todos. Si el cliente manda un `X-Forwarded-For` falso, nginx agrega la IP real al final y es esa la
+    que se usa. Desde una IP pública el header se ignora. Los tests están en `IpDetrasDelProxyTests`.
+- El dueño no puede desactivarse ni perder el rol admin desde la API (409 `USUARIO_PROTEGIDO`). Tampoco se le resetea
+  la contraseña ni se le cambia el email (los dos salen de los secrets `FORMIO_OWNER_*` y el seed los reescribe en cada
+  arranque). Nadie puede desactivarse ni resetearse a sí mismo (409 `USUARIO_PROTEGIDO`): la propia contraseña se cambia
+  con `cambiar-password`.
+- **Resetear la contraseña** también revoca los refresh tokens del usuario (sus sesiones abiertas se cierran).
+
+**Cómo quedó implementado**
+
+- `IUsuarioActual` / `ContextoUsuario` (Application, scoped). `EstadoUsuarioMiddleware` (Api) corre después de
+  `UseAuthentication` y antes de `UseAuthorization`: lee `CacheEstadoUsuarios` (30 s), responde 401/403, reemplaza los
+  claims `rol` del token por los de la base y fija el usuario actual. Login y refresh no pasan por él.
+- `SeguridadApi.AgregarSeguridadApi` / `UsarSeguridadApi` (Api/Configuracion) arman JWT, policies, rate limit y el
+  `IAuthorizationMiddlewareResultHandler` que responde 403 `SIN_PERMISO` con el envelope. `Program` y los tests HTTP
+  usan el mismo pipeline.
+- Los handlers de gestión (`Funcionalidades/Usuarios`) validan el rol además de la policy (defensa en profundidad):
+  `ServicioVisibilidad` decide qué alumnos ve cada uno y `ServicioUsuarios` arma los DTO (profe, creador, último pesaje,
+  cantidad de alumnos; plan y adherencia desde las fases 14 y 15).
+- `GET /api/usuarios`: los filtros de texto, estado y profe van en la base; `conPlan` y el orden por `ultimoPesaje` o
+  `adherencia` se aplican sobre el resultado ya enriquecido y después se pagina (la cantidad de alumnos por profe es
+  chica). Orden por defecto: apellido y nombre.
+- Alta de alumno: usuario, perfil y (si viene plantilla) asignación en una sola transacción.
+
+Endpoints:
+
+| Método | Ruta | Quién | Request | Response `data` |
+|---|---|---|---|---|
+| POST | `/api/auth/login` | anónimo | `{ email, password }` | `{ accessToken, accessTokenExpira, refreshToken, refreshTokenExpira, usuario: UsuarioSesionDto, roles: ["admin", …], debeCambiarPassword }` |
+| POST | `/api/auth/refresh` | anónimo | `{ refreshToken }` | igual que login |
+| POST | `/api/auth/cambiar-password` | logueado | `{ passwordActual, passwordNueva }` | igual que login (revoca los demás refresh y emite un par nuevo con `debeCambiarPassword: false`) |
+| GET | `/api/auth/yo` | logueado | | `{ usuario: UsuarioSesionDto, roles, debeCambiarPassword }` |
+| PUT | `/api/auth/yo` | logueado | `{ nombre, apellido, telefono? }` | igual que GET |
+| GET | `/api/usuarios?rol&estado&profeId&conPlan&buscar&pagina&tamanio&orden&direccion` | AdminOProfe | `rol`: `profe` \| `alumno` (default `alumno`; `profe` solo admin); `estado`: `activo` \| `inactivo`; `conPlan`: bool; `orden`: `nombre`, `email`, `alta`, `ultimoPesaje`, `adherencia` | `{ items: [UsuarioListaDto], total, pagina, tamanio }` |
+| GET | `/api/usuarios/{id}` | AdminOProfe (profe: solo sus alumnos) | | `UsuarioDetalleDto` |
+| POST | `/api/usuarios/profes` | SoloAdmin | `{ nombre, apellido, email, telefono? }` | 201 `{ usuario: UsuarioDetalleDto, passwordTemporal }` |
+| POST | `/api/usuarios/alumnos` | AdminOProfe | `{ nombre, apellido, email, telefono?, profeId?, plantillaId?, fechaInicio? }` | 201 `{ usuario, passwordTemporal, plan: PlanAsignadoDto? }` |
+| PUT | `/api/usuarios/{id}` | AdminOProfe | `{ nombre, apellido, email, telefono? }` | `UsuarioDetalleDto` |
+| POST | `/api/usuarios/{id}/desactivar` · `/activar` | AdminOProfe (profe: sus alumnos) | | `UsuarioDetalleDto` |
+| POST | `/api/usuarios/{id}/resetear-password` | AdminOProfe (profe: sus alumnos) | | `{ passwordTemporal }` |
+| PUT | `/api/usuarios/{id}/profe` | SoloAdmin | `{ profeId }` | `UsuarioDetalleDto` |
+
+- `UsuarioSesionDto`: `{ id, nombre, apellido, email, telefono }`.
+- `UsuarioListaDto`: `{ id, nombre, apellido, email, telefono, roles, activo, debeCambiarPassword, fechaAlta, profe: { id, nombre, apellido }?, plan: { id, nombre, semanaVigente, cantidadSemanas, terminado }?, ultimoPesaje: { fecha, pesoKg }?, adherencia7d: { hechas, planificadas, pct }?, cantidadAlumnos? }` (`cantidadAlumnos` solo para profes).
+- `UsuarioDetalleDto`: lo mismo que la lista más `creadoPor: { id, nombre, apellido }?` y `fechaUltimoLogin`.
+- Alta de alumno: con el profe que la hace como `ProfeId`; el admin elige `profeId` (obligatorio, un profe activo).
+  Crea el perfil con defaults. Si vienen `plantillaId` y `fechaInicio` le asigna el plan en el mismo paso (12.5).
+- Email único (409 `EMAIL_EN_USO`), nombre y apellido 1–60, teléfono hasta 30 (`+`, dígitos, espacios y guiones).
+- Un profe nuevo tiene solo el rol `profe`; un alumno solo `alumno`.
+
+### 12.2 Filtro por usuario y migración de datos
+
+- Cada script de `Tables/` agrega `UsuarioId CHAR(36) NULL` con `ALTER` condicional, completa las filas sin dueño con el
+  **usuario más antiguo** (`UPDATE … SET UsuarioId = (SELECT Id FROM Usuarios ORDER BY FechaCreacion LIMIT 1) WHERE
+  UsuarioId IS NULL`), la pasa a `NOT NULL`, agrega índice y FK a `Usuarios` (`ON DELETE CASCADE`). En una base nueva
+  no hay filas y la columna nace `NOT NULL`. Idempotente: correrlo de nuevo no cambia nada.
+- `ResumenesDiarios`: la PK pasa de `(Fecha)` a `(UsuarioId, Fecha)`. `Recordatorios` y `Rachas`: los índices únicos
+  suman `UsuarioId`. `vw_HistorialEjercicio` expone `UsuarioId` (de la sesión).
+- `PostDeploy/AlimentosNoConsumidos.sql` siembra la lista inicial solo para el dueño y solo si no tiene ninguna.
+- Los endpoints de la app (secciones 5 y 11) no cambian de forma: responden con los datos del usuario logueado y
+  exigen el rol `alumno` (policy `Alumno`). Un profe o admin sin rol alumno recibe 403 `SIN_PERMISO`.
+- Los endpoints admin existentes (`/api/admin/ejercicios/importar*`, `/api/admin/plan/vincular-catalogo`) pasan a `SoloAdmin`.
+- `GET /api/ejercicios` y `GET /api/ejercicios/{id}` quedan para cualquier usuario logueado (los usa la web);
+  `GET /api/ejercicios/{id}/historial` es de la app (policy `Alumno`).
+- **Cómo quedó:** las entidades con dueño heredan `EntidadDeUsuario` (`UsuarioId` con `AsignarUsuario`, que no deja
+  cambiar de dueño). `FormioDbContext.SaveChangesAsync` completa el `UsuarioId` de las entidades nuevas con el usuario
+  actual y falla si no hay (un handler de usuario sin contexto es un bug). `Alimentos.CreadoPorId` (sin FK: el
+  catálogo no depende de que el usuario exista). Con estas FKs `ModeloEfTests` verificaba 27 claves foráneas; con las
+  4 de plantillas (12.4) son 31, y con `NotasAlumno.AlumnoId` (12.6) 32.
+
+### 12.3 Ejercicios
+
+- `Ejercicios` (+): `Origen` (1 `catalogo` free-exercise-db, 2 `global` del admin, 3 `propio` de un profe),
+  `CreadoPorId`, `FechaModificacion`. Los nuevos usan `Fuente = 'formio'` e `IdExterno` = su id.
+- Visibilidad: `catalogo` y `global` para todos; `propio` para su profe, sus alumnos y el admin.
+- Imágenes: hasta 2, jpg / png / webp (se valida por contenido, no por extensión), máximo 2 MB, redimensionadas a
+  800 px de lado mayor (sin agrandar) y guardadas en JPEG (calidad 85) en MinIO con clave `formio/<id>/<n>-<marca>.jpg`
+  (la marca cambia en cada subida, así no queda cacheada la anterior). Se sirven en `/media` como las del catálogo.
+- Editar: el admin edita los globales y propios de cualquiera; el profe solo los propios. De los del catálogo el admin
+  solo corrige `nombreEs`, `grupoMuscularEs`, `equipamientoEs` e `instruccionesEs` (los datos de origen no cambian y la
+  importación no pisa lo corregido: el nombre traducido del catálogo solo se completa si está vacío).
+
+| Método | Ruta | Quién | Request | Response `data` |
+|---|---|---|---|---|
+| GET | `/api/ejercicios?buscar&grupoMuscular&equipamiento&origen&pagina&tamanio` | logueado | `origen`: `catalogo` \| `global` \| `propio` | `{ items: [EjercicioResumenDto], total, pagina, tamanio }` |
+| GET | `/api/ejercicios/filtros` | logueado | | `{ gruposMusculares: [{ valor, etiqueta }], equipamientos: [{ valor, etiqueta }] }` |
+| GET | `/api/ejercicios/{id}` | logueado | | `EjercicioDto` |
+| POST | `/api/ejercicios` | AdminOProfe | `EjercicioInput` | 201 `EjercicioDto` (admin → `global`, profe → `propio`) |
+| PUT | `/api/ejercicios/{id}` | AdminOProfe | `EjercicioInput` | `EjercicioDto` |
+| POST | `/api/ejercicios/{id}/imagenes/{n}` | AdminOProfe | multipart `archivo` (`n` = 1 o 2) | `EjercicioDto` |
+| DELETE | `/api/ejercicios/{id}/imagenes/{n}` | AdminOProfe | | `EjercicioDto` |
+
+- `EjercicioInput`: `{ nombre, grupoMuscular, musculosSecundarios: [], equipamiento, instrucciones }` (nombre 2–200,
+  grupo y equipamiento hasta 60, hasta 10 músculos secundarios, instrucciones hasta 5000). Para los del catálogo se
+  aplican como las correcciones en español.
+- `EjercicioResumenDto`: `{ id, nombre, grupoMuscular, equipamiento, origen, miniatura, imagenes, creadoPor? }`
+  (`nombre` y los textos en español si existen). `EjercicioDto` suma `nombreOriginal`, `musculosSecundarios`,
+  `instrucciones`, `nivel`, `categoria`, `editable`.
+- Errores: 400 `IMAGEN_INVALIDA` (formato, tamaño o número de imagen distinto de 1 y 2; un cuerpo de más de 3 MB lo
+  corta el servidor con 413), 403 `SIN_PERMISO` al editar algo visible pero ajeno (404 si no lo ve), 503
+  `ALMACENAMIENTO_NO_DISPONIBLE` sin MinIO.
+
+**Cómo quedó implementado**
+
+- `Ejercicios` (+) `Origen` (INT, default 1), `CreadoPorId` (sin FK: el ejercicio no depende de que el usuario exista),
+  `FechaModificacion`, `Corregido` e índice (`Origen`, `CreadoPorId`). Los existentes quedan como `catalogo`.
+- Uno global o propio guarda los textos en las columnas originales y en las `*Es` (así las consultas, la app y el
+  plan los leen igual que los del catálogo). Los músculos secundarios se guardan separados por coma (sin comas adentro).
+- Una corrección del admin marca `Corregido`: desde ahí `Actualizar` (importación) y `Traducir` (IA y nombres del plan)
+  no tocan `NombreEs`, `GrupoMuscularEs`, `EquipamientoEs` ni `InstruccionesEs`.
+- Imágenes solo en globales y propios (las del catálogo vienen de free-exercise-db): 403 `SIN_PERMISO` en uno del catálogo.
+- **Procesado con SkiaSharp (MIT)** y no con ImageSharp: ImageSharp 3.1.12 tiene vulnerabilidades publicadas
+  (GHSA-j3p4-wp97-rph4 y otras) y desde la 3.2 exige una licencia comercial para compilar en Release. SkiaSharp con
+  `SkiaSharp.NativeAssets.Linux.NoDependencies` corre en la imagen `aspnet` sin paquetes extra. Respeta la orientación
+  EXIF, quita los metadatos y rellena con blanco la transparencia (JPEG no la tiene).
+- `GET /api/ejercicios` y `/{id}` filtran con `AlcanceEjercicios` (admin: todos; profe: los suyos; alumno: los de su
+  profe; catálogo y globales para todos). `EjercicioResumenDto` conserva `imagen` (la usa la app) y suma `origen`,
+  `miniatura`, `imagenes` y `creadoPor`; `EjercicioDto` suma `origen`, `creadoPor` y `editable`.
+
+### 12.4 Plantillas por semanas
+
+```
+Plantilla ─ nombre, descripción, objetivo (bajarDePeso | fuerza | general), nivel (principiante | intermedio | avanzado),
+│           propietario (profe) o global (admin, visible para todos los profes)
+└── Semana 1..N
+    └── Rutina ─ letra (A, B, C…), nombre, día sugerido (lunes…domingo, opcional), orden
+        └── Ejercicio ─ ejercicio del catálogo, orden, series, reps mín/máx o duración (min o seg), descanso (s), indicación
+```
+
+Tablas `Plantillas`, `PlantillaSemanas`, `PlantillaRutinas`, `PlantillaEjercicios` (FK en cascada hacia arriba;
+`PlantillaEjercicios.EjercicioId` → `Ejercicios` `RESTRICT`).
+
+**Validaciones** (iguales en la web): 1–52 semanas; cada semana con 1–7 rutinas; cada rutina con 1–30 ejercicios;
+letra 1–2 caracteres A–Z única en su semana; nombre de rutina 1–80; series 1–10; reps 1–100 con mín ≤ máx; o
+duración en minutos 1–180 o en segundos 1–600 (exactamente una forma: reps, minutos o segundos); descanso 0–600;
+indicación hasta 200; el ejercicio tiene que ser visible para quien guarda. Nombre de plantilla 2–100, descripción
+hasta 1000.
+
+**Permisos:** el profe crea plantillas propias y edita solo las suyas; ve las suyas y las globales. El admin crea
+globales (o propias de un profe con `propietarioId`) y edita todas. Eliminar solo si no hay planes **activos**
+asignados desde ella (409 `PLANTILLA_CON_ASIGNACIONES`); los planes ya cerrados conservan su copia.
+
+| Método | Ruta | Request | Response `data` |
+|---|---|---|---|
+| GET | `/api/plantillas?buscar&objetivo&nivel&alcance&pagina&tamanio` | `alcance`: `propias` \| `globales` | `{ items: [PlantillaResumenDto], total, pagina, tamanio }` |
+| GET | `/api/plantillas/{id}` | | `PlantillaDto` (árbol completo) |
+| POST | `/api/plantillas` | `PlantillaInput` | 201 `PlantillaDto` |
+| PUT | `/api/plantillas/{id}` | `PlantillaInput` | `PlantillaDto`. **Guardado atómico del árbol**: reemplaza todo el contenido en una transacción |
+| DELETE | `/api/plantillas/{id}` | | `null` |
+| POST | `/api/plantillas/{id}/duplicar` | `{ nombre? }` | 201 `PlantillaDto` (copia propia de quien duplica; default "Copia de …") |
+| POST | `/api/plantillas/{id}/semanas/{numero}/duplicar` | `{ despuesDe? }` | `PlantillaDto` (copia al final o después de la semana `despuesDe`; renumera) |
+| POST | `/api/plantillas/{id}/rutinas/{rutinaId}/duplicar` | | `PlantillaDto` (copia en la misma semana, con la siguiente letra libre) |
+
+- `PlantillaInput`: `{ nombre, descripcion?, objetivo, nivel, global?, semanas: [{ rutinas: [{ letra, nombre,
+  diaSugerido?, ejercicios: [{ ejercicioId, series, repsMin?, repsMax?, duracionMin?, duracionSeg?, descansoSeg,
+  indicacion? }] }] }] }`. El orden de los arrays es el orden (semanas numeradas 1..N, rutinas y ejercicios por
+  posición): reordenar es mandar el árbol en el orden nuevo.
+- `PlantillaDto`: los mismos campos con `id` en cada nodo, `propietario: { id, nombre, apellido }?`, `global`,
+  `editable`, `asignacionesActivas` y, en cada ejercicio, `nombre`, `grupoMuscular`, `miniatura` e `imagenes`.
+- `PlantillaResumenDto`: `{ id, nombre, descripcion, objetivo, nivel, global, propietario?, semanas, diasPorSemana
+  (máximo de rutinas en una semana), asignacionesActivas, editable, fechaModificacion }`.
+- Duplicar semana, rutina o plantilla y reordenar también se pueden hacer en la web sin guardar (el editor aplica las
+  mismas reglas que el dominio) y se persisten con el `PUT`.
+
+**Plantilla global "Inicial bajo impacto"**: la crea un seeder idempotente (al arrancar y al terminar la importación
+de ejercicios, cuando están importados todos los ejercicios de la tabla de equivalencias). Pasa el generador del
+plan (sección 4) a 12 semanas explícitas con 3 días de fuerza: A (lunes), B (miércoles) y C (viernes), donde C
+repite A en las semanas impares y B en las pares (la alternancia A/B del generador). Desde la semana 5 suma D
+"Cardio" (sábado). Series, reps y duraciones son las de `ProgresionPlan` para cada semana (técnica 1–2, progresión
+3–8, consolidación 9–12). Objetivo `bajarDePeso`, nivel `principiante`.
+
+**Cómo quedó implementado**
+
+- Dominio: `Plantilla` → `PlantillaSemana` → `PlantillaRutina` → `PlantillaEjercicio` (Domain/Entidades/Plantilla.cs).
+  El árbol viaja como `SemanaArbol` / `RutinaArbol` / `EjercicioArbol` (Domain/Gimnasio/ArbolPlan.cs), que también usa
+  el plan asignado. `ArbolPlan.Validar` devuelve los errores con el camino del campo (`semanas[0].rutinas[1].ejercicios[2].series`),
+  que la API manda en `error.details` (400 `VALIDACION`) para que la web los muestre inline.
+  `ArbolPlan.DuplicarSemana` y `DuplicarRutina` son las mismas operaciones que hace el editor.
+- El `PUT` borra el árbol anterior y crea el nuevo en el mismo `SaveChanges` (un solo `COMMIT`): o queda todo o nada.
+  Los ids de semanas, rutinas y ejercicios de una plantilla **cambian** en cada guardado (no los referencia nada: los
+  planes guardan una copia).
+- `Plantillas.PropietarioId` y `CreadoPorId` sin FK (la plantilla no depende de que el usuario exista). Al eliminar una
+  plantilla, sus planes ya cerrados quedan con `PlantillaId = NULL`.
+- Ejercicios válidos en una plantilla: en una global, del catálogo o globales; en una de un profe, además sus propios.
+- Admin que crea con `propietarioId` de un profe activo (y `global` distinto de `true`): queda propia de ese profe.
+  Duplicar: el admin obtiene una global, el profe una propia (también al duplicar una global).
+- `SembrarPlantillaInicialComando` corre al arrancar (seed del dueño) y al final del job de importación. Si falta algún
+  ejercicio de la tabla de equivalencias no crea nada; si ya existe una global con ese nombre, no hace nada.
+- Endpoints en `PlantillasController` (policy `AdminOProfe`).
+
+### 12.5 Asignación
+
+- `POST /api/plantillas/{id}/asignar` `{ alumnoIds: [..1–50], fechaInicio }` → `{ asignados: [{ alumnoId, planId,
+  planAnteriorId? }] }`. Valida que cada alumno sea visible y activo. Para cada uno, en una transacción: cierra el plan
+  activo (`Activo = 0`, `FechaFin` = día anterior a la fecha de inicio, o hoy si es anterior) y crea el plan nuevo con
+  una **copia** del árbol de la plantilla. Editar la plantilla después no cambia los planes asignados.
+- `GET /api/plantillas/{id}/asignar/previa?alumnoIds=…` → `[{ alumnoId, nombre, planActivo: { id, nombre }? }]` para
+  avisar qué planes se van a cerrar.
+- Plan asignado: `PlanesEntrenamiento` (+) `UsuarioId`, `Origen` (1 `generado`, 2 `asignado`), `PlantillaId`
+  (FK SET NULL), `Nombre`, `CantidadSemanas`, `AsignadoPorId`, `FechaFin`. `RutinasPlan` (+) `Semana`, `DiaSugerido`,
+  `Archivada`. `RutinaEjercicios` (+) `Series`, `RepsMin`, `RepsMax`, `DuracionMin`, `DuracionSeg`, `DescansoSeg`,
+  `Indicacion`. En un plan asignado la `Clave` del ejercicio es su `ejercicioId` y el `Tipo` sale de la prescripción
+  (reps → fuerza, segundos → core, minutos → cardio).
+- **Un solo plan activo por alumno.** El cerrado queda en el historial con sus sesiones.
+- **Semana vigente** = (días desde `FechaInicio`) / 7 + 1. Antes de empezar: 0 (rutina del día = descanso). Después de la
+  última se repite la última y el plan queda `terminado` (para el dashboard).
+- **Rutina del día** en un plan asignado: las rutinas de la semana vigente con `DiaSugerido` caen en ese día; las que
+  no tienen día se reparten en orden en los `DiasGym` del perfil que quedan libres. Si todas sus filas son cardio, el
+  día es `cardio`; si no, `fuerza`. El peso sugerido es el de la última sesión completada del mismo ejercicio; si
+  esa vez completó todas las series con el máximo de reps, suma el incremento (2,5 kg).
+- `rutina-del-dia`, `plan-semanal`, `GET /api/plan` y `POST /api/entrenamientos` usan el plan activo, asignado o
+  generado, con la semana vigente. `PlanDto` suma `origen`, `nombre`, `cantidadSemanas`, `terminado`, y en un plan
+  asignado `rutinas` son las de la semana vigente (cada una con `semana` y `diaSugerido`). `RutinaDelDia` suma
+  `plan: { nombre, origen, semanaVigente, cantidadSemanas, terminado }`.
+- **Sin plan asignado** el alumno sigue con el generador automático (`POST /api/plan/generar`), como hoy.
+- La cinta y los objetivos de nutrición no se asignan: se siguen calculando solos.
+
+Plan del alumno desde la web (AdminOProfe, alumno visible):
+
+| Método | Ruta | Request | Response `data` |
+|---|---|---|---|
+| GET | `/api/alumnos/{id}/plan` | | `PlanAlumnoDto` (árbol completo de todas las semanas, con la forma de `PlantillaDto`, más `semanaVigente`, `terminado`, `fechaInicio`, `origen`) o 404 `PLAN_NO_ENCONTRADO` |
+| PUT | `/api/alumnos/{id}/plan` | `{ nombre, fechaInicio, semanas: [...] }` (como `PlantillaInput`, con `id` opcional en rutinas y ejercicios) | `PlanAlumnoDto`. Edita solo ese plan. Conserva los ids de rutinas que vienen con `id`; las rutinas quitadas que ya tienen sesiones se archivan en vez de borrarse |
+| GET | `/api/alumnos/{id}/planes` | | `[{ id, nombre, origen, fechaInicio, fechaFin, cantidadSemanas, activo, sesionesCompletadas }]` |
+
+Un plan generado se puede editar igual: al guardar pasa a `asignado` con sus semanas explícitas.
+
+**Cómo quedó implementado** (lo que difiere o precisa lo anterior)
+
+- `POST /api/plantillas/{id}/asignar` `{ alumnoIds: [1–50], fechaInicio }` devuelve directamente el array
+  `[{ alumnoId, planId, planAnteriorId? }]` (sin el envoltorio `asignados`). `fechaInicio` entre 60 días atrás y 90
+  adelante. Todo o nada: si un alumno no es visible → 404 `USUARIO_NO_ENCONTRADO`; si está desactivado → 409
+  `USUARIO_DESACTIVADO`; no se asigna a ninguno. El plan anterior se cierra con `FechaFin` = hoy.
+- **No hay `GET …/asignar/previa`:** el aviso de "ya tiene un plan activo" sale del campo `plan` de `GET /api/usuarios`
+  (que la web ya tiene al elegir alumnos). Decisión para no duplicar la consulta.
+- `PlanesEntrenamiento.PlantillaId` **sin FK** (índice `IX_PlanesEntrenamiento_PlantillaId`): `EliminarPlantilla`
+  lo pone en `NULL` en los planes cerrados. Se suma `FechaModificacion`. Los planes existentes quedan `Origen = 1`
+  (generado) y todas las columnas nuevas en `NULL`, así el plan del dueño sigue igual.
+- Dominio (`PlanEntrenamiento`): `Asignar` (copia el árbol), `ReemplazarArbol` (conserva ids, archiva rutinas con
+  sesiones), `SemanaVigente`, `EstaTerminado`, `ResolverDia` (generado → `CalendarioPlan` como siempre; asignado →
+  `Agenda` de la semana vigente) y `Rutina(codigo, fecha)`. La rutina del día, plan semanal, `GET /api/plan`,
+  `POST /api/entrenamientos` y las rachas usan `ResolverDia`, así no hay dos calendarios.
+- En un plan asignado `Fase` es `null` (la progresión la define la plantilla). `PermiteSubirCarga` es verdadero en
+  ejercicios de fuerza con reps; el incremento es 2,5 kg. El peso sugerido busca la última sesión por clave **o** por
+  ejercicio del catálogo: al pasar del plan automático a uno asignado se conserva la carga de cada ejercicio.
+- Si ya hay una sesión ese día, la rutina del día es la de la sesión (aunque después se haya editado el plan).
+- `POST /api/plan/generar` con un plan asignado activo → 409 `PLAN_ASIGNADO` (la app no lo pisa).
+  `POST /api/admin/plan/vincular-catalogo` solo toca planes generados.
+- `PUT /api/alumnos/{id}/plan` `{ nombre?, fechaInicio?, semanas }`. Si el plan activo es el automático, lo cierra y
+  crea uno asignado sin plantilla (nombre por defecto "Plan personalizado", inicio por defecto hoy). Valida el árbol con
+  las reglas de 12.4 y los ejercicios disponibles para el profe del alumno.
+- `GET /api/alumnos/{id}/plan` → `PlanAlumnoDto` `{ id, nombre, descripcion, origen, plantillaId?, activo, fechaInicio,
+  fechaFin?, semanaVigente, cantidadSemanas?, terminado, asignadoPor?, editable, semanas: [SemanaArbolDto] }`. En un
+  plan automático `semanas` trae solo la semana vigente con su prescripción (`editable: false` hasta guardarlo).
+- `GET /api/alumnos/{id}/planes` suma `plantillaId` y `asignadoPor`; ordenado con el activo primero.
+- `RutinaDelDia.plan` también trae `id`. `ResumenAlumnos` (lista de alumnos y dashboard) calcula `plan` y
+  `adherencia7d` con el mismo calendario.
+
+### 12.6 Seguimiento (Admin y Profe)
+
+- `GET /api/seguimiento/dashboard?profeId` (profe: lo suyo; admin: todo o filtrado por profe) →
+  `{ alumnosActivos, adherencia7d: { hechas, planificadas, pct }, sinPesajeHoy: [AlumnoRef], sinEntrenar: [AlumnoRef
+  & { diasSinEntrenar, ultimaSesion? }], planesTerminados: [AlumnoRef & { plan }], ultimosLogros: [{ alumno, tipo,
+  titulo, fecha }], porAlumno: [{ alumno, hechas, planificadas, pct }] }`.
+  - **Adherencia 7 días**: sesiones completadas en los 7 días anteriores a hoy (hoy no cuenta) sobre los días que el
+    plan activo programaba en esa ventana (desde el inicio del plan). `pct` `null` sin días planificados.
+  - **Sin entrenar**: alumnos activos con plan cuya última sesión completada fue hace 3 días o más (o que no tienen
+    ninguna y el plan empezó hace 3 días o más).
+  - `AlumnoRef`: `{ id, nombre, apellido }`. Solo alumnos activos.
+- **Ficha del alumno** (AdminOProfe, alumno visible; 404 si no):
+
+| Método | Ruta | Response `data` |
+|---|---|---|
+| GET | `/api/alumnos/{id}/ficha` | `{ usuario: UsuarioDetalleDto, perfil: PerfilDto?, racha: { gym, actividad }, plan: { id, nombre, origen, semanaVigente, cantidadSemanas, terminado, fechaInicio }?, adherencia7d }` |
+| GET | `/api/alumnos/{id}/pesos/progreso?desde&hasta` | `ProgresoPesoDto` (sección 5) |
+| GET | `/api/alumnos/{id}/mediciones?desde&hasta` | `[MedicionDto]` |
+| GET | `/api/alumnos/{id}/comidas/historial?desde&hasta` | `HistorialCaloriasDto` |
+| GET | `/api/alumnos/{id}/comidas?fecha` | `[ComidaDto]` |
+| GET | `/api/alumnos/{id}/entrenamientos?desde&hasta` | `[SesionResumenDto]` |
+| GET | `/api/alumnos/{id}/entrenamientos/{sesionId}` | `SesionDto` con series |
+| GET | `/api/alumnos/{id}/cinta/historial?desde&hasta` | igual que `/api/cinta/historial` |
+| GET | `/api/alumnos/{id}/logros` | `[LogroDto]` |
+
+  Estas consultas son las mismas de la app, ejecutadas "como el alumno": se verifica la visibilidad y se corren en un
+  scope cuyo usuario actual es el alumno (solo consultas de lectura marcadas para eso).
+- **Notas privadas** (`NotasAlumno`: Id, AlumnoId, AutorId, Texto, FechaCreacion, FechaModificacion). Las ve el admin y
+  el profe del alumno; el alumno nunca (no hay endpoint de la app). Texto 1–4000. Edita o borra solo su autor (o el admin).
+  `GET /api/alumnos/{id}/notas` → `[{ id, texto, autor: AlumnoRef, fechaCreacion, fechaModificacion }]` (más nuevas
+  primero) · `POST` `{ texto }` → 201 · `PUT /api/alumnos/{id}/notas/{notaId}` `{ texto }` · `DELETE`.
+
+**Cómo quedó implementado**
+
+- `GET /api/seguimiento/dashboard?profeId` (`SeguimientoController`) → `{ alumnosActivos, adherencia7d, sinPesajeHoy:
+  [AlumnoRef], sinEntrenar: [{ alumno, diasSinEntrenar, ultimaSesion? }], planesTerminados: [{ alumno, plan:
+  PlanResumenDto }], ultimosLogros: [{ alumno, tipo, titulo, fecha }] (los 10 más nuevos), porAlumno: [{ alumno,
+  hechas, planificadas, pct }] }`. `profeId` solo lo usa el admin (un profe siempre ve lo suyo). La adherencia global
+  es la suma de hechas sobre la suma de planificadas. "Planificado" = día de entrenamiento del plan activo (mismo
+  calendario que la rutina del día) o, sin plan, día de gym del perfil.
+- **Ficha** (`AlumnosController`, AdminOProfe): `GET /api/alumnos/{id}/ficha` → `{ usuario: UsuarioDto (con plan y
+  adherencia7d), perfil: PerfilDto? (con los calculados: IMC, TMB, TDEE, kcal y proteína objetivo), gym: { actual,
+  mejor, ultimaFecha }, actividad: { … } }`. El plan activo y el historial están en `/plan` y `/planes` (12.5).
+- Lecturas "como el alumno" (`EjecutorComoAlumno`): verifica la visibilidad y envía la consulta de la app en un scope
+  nuevo cuyo usuario actual es el alumno. Solo acepta consultas marcadas con `IConsultaDeSeguimiento`: perfil,
+  progreso e historial de peso, mediciones, comidas del día y su resumen, historial de calorías, sesiones y su
+  detalle, historial de un ejercicio, cinta y logros. Rutas: `/api/alumnos/{id}/` + `pesos/progreso`, `pesos`,
+  `mediciones`, `comidas?fecha`, `comidas/resumen?fecha`, `comidas/historial`, `entrenamientos`,
+  `entrenamientos/{sesionId}`, `ejercicios/{ejercicioId}/historial`, `cinta/historial`, `logros`. Mismos DTO y
+  parámetros que en la app (secciones 5 y 11).
+- Notas: tabla `NotasAlumno` (FK `AlumnoId` → `Usuarios` CASCADE; `AutorId` sin FK). `NotaDto`: `{ id, texto, autor:
+  AlumnoRef?, editable, fechaCreacion, fechaModificacion? }`. Editar o borrar una ajena → 403 `SIN_PERMISO`; una que no
+  existe → 404 `NOTA_NO_ENCONTRADA`. El alumno no tiene ninguna ruta: la policy `AdminOProfe` le responde 403.
+
+### 12.7 Recordatorios por usuario y límite del coach
+
+- Los crons por horario del perfil se reemplazan por **un job recurrente cada 5 minutos**
+  (`formio-recordatorios`, `*/5 * * * *`, zona Córdoba, sin ejecución concurrente) que recorre los usuarios activos con
+  rol alumno y perfil. Para cada uno, en su propio scope: crea los recordatorios del día que falten (los mismos tipos y
+  reglas de la sección 7) y verifica los `pendiente` cuya hora programada ya pasó (notifica o marca cumplido). Es
+  idempotente: el índice único (UsuarioId, Fecha, Tipo) y el estado del recordatorio evitan duplicados aunque corra dos
+  veces. Si el usuario no tenía recordatorios del día, recalcula también sus rachas (una vez por día). Un usuario que
+  falla se loguea y no corta a los demás.
+- **Implementado junto con el multiusuario** (los crons por perfil no sirven con varios usuarios):
+  `JobsFormio.ProcesarRecordatoriosAsync` recorre los alumnos activos con perfil y, en un scope por usuario con su
+  contexto, envía `ProcesarRecordatoriosUsuarioComando`. `IProgramadorJobs` ya no existe; el seed registra el job.
+- Al arrancar se borran los jobs viejos (`formio-recordatorios-dia`, `formio-verificar-*`, `formio-aviso-cinta`,
+  `formio-seguimiento-cinta`). `PerfilActualizadoEvent` ya no reprograma crons: solo reubica los recordatorios pendientes de hoy.
+- **Coach**: el contexto que va a la IA es siempre el del alumno logueado. Límite de mensajes por alumno por día
+  (`Coach:LimiteDiario`, variable `COACH_LIMITE_DIARIO`, default **30**; los admins no tienen límite): cuenta los
+  mensajes del usuario de hoy (hora de Córdoba). Pasado el límite → **429 `LIMITE_COACH`** y no se llama a la IA.
+  `X-Usuario-Id` se manda a la IA con el id del alumno (rate limit por usuario de `taller-ya-ia`).
+- **Cómo quedó (coach):** `OpcionesCoach` (Application) con default 30; Infrastructure lo lee de `Coach:LimiteDiario`
+  y lo pisa con `COACH_LIMITE_DIARIO` si viene (entero > 0). Cuenta los mensajes con rol usuario de hoy en todas las
+  conversaciones del usuario, antes de llamar a la IA. `ClienteTallerYaIa` agrega `X-Usuario-Id` en cada pedido con
+  usuario actual (la traducción del job, sin usuario, no lo manda). El dueño tiene rol admin: no tiene límite.
+
+### 12.8 Descarga de la app
+
+El APK más reciente se sirve en **`https://formio.canchayasoft.com/descargar`**. Lo publica el workflow de
+`formio-app` copiándolo por SCP a `/opt/formio/descargas/formio.apk` (sección 14); nginx lo sirve con el bloque de la
+sección 13.6.
+
+### 12.9 Tests
+
+- Matriz de autorización: profe sin acceso a alumnos ajenos (404) ni a plantillas o ejercicios propios ajenos, alumno
+  sin acceso a endpoints de profe o admin (403), desactivado sin login ni refresh (401 `USUARIO_DESACTIVADO`),
+  `DebeCambiarPassword` bloqueando todo salvo cambiar la contraseña (403 `DEBE_CAMBIAR_PASSWORD`).
+- Migración: los datos del dueño siguen accesibles con su login (todas las tablas con `UsuarioId`), y otro alumno no los ve.
+- Snapshot de asignación, cálculo de semana vigente y plan terminado, rutina del día de un plan asignado, duplicados
+  de semana, rutina y plantilla, validaciones del árbol, límite del coach y job de recordatorios idempotente.
+
+## 13. Web de gestión (`formio-web`)
+
+> Repo `formio-web`. Solo para Admin y Profe. Un usuario que solo es alumno ve "La web es para profes y
+> administradores. Usá la app Formio."
+
+### 13.1 Stack
+
+Next.js 15 (App Router, `output: 'standalone'`) + TypeScript estricto + MUI v6 + Rematch, con la estructura y
+convenciones de `taller-ya-web`: `src/app` (rutas en grupos `(auth)` y `(app)`), `src/components/<dominio>`,
+`src/redux` (modelos Rematch, igual que taller-ya), `src/hooks`, `src/lib` (cliente HTTP, formato, fechas),
+`src/theme`. Librerías:
+`@mui/x-data-grid`, `@mui/x-charts`, `@dnd-kit/*`, `react-hook-form` + `zod`, `dayjs` (locale `es`, zona
+`America/Argentina/Cordoba`). Tests con Vitest + Testing Library.
+
+### 13.2 BFF y seguridad
+
+- El navegador **nunca** habla con la API ni ve la API key. Todo va a route handlers propios bajo **`/bff/*`** (no
+  `/api`, que en nginx apunta a la API). El BFF llama a `API_INTERNAL_URL` (`http://formio-api:8080`) con
+  `X-Api-Key: FORMIO_API_KEY` y el Bearer de la cookie.
+- `POST /bff/auth/login` guarda access y refresh en cookies `httpOnly`, `Secure` (en producción), `SameSite=Lax`,
+  `Path=/`, y una cookie de sesión firmada (`fm_sesion`, HMAC-SHA256 con `SESSION_SECRET`) con `{ id, nombre, roles,
+  debeCambiarPassword }` para que el middleware decida sin llamar a la API. `POST /bff/auth/logout` revoca el refresh
+  y borra las cookies. El proxy genérico `/bff/api/[...ruta]` reenvía a `/api/...`; ante 401 `TOKEN_EXPIRADO` renueva
+  el access con el refresh (una vez) y reintenta.
+- `middleware.ts` protege todo salvo `/login` y los assets: sin sesión → `/login`; con `debeCambiarPassword` →
+  `/cambiar-password`; sin rol admin ni profe → `/login?error=solo-alumno`. Las rutas de admin (`/profes`) redirigen
+  a `/` para un profe, y el BFF bloquea en el server las llamadas de admin (además de la API).
+- Variables: `API_INTERNAL_URL`, `FORMIO_API_KEY`, `SESSION_SECRET` (≥ 32 caracteres). Sin secrets en el repo.
+- Imágenes de ejercicios desde `/media` (mismo dominio).
+
+**Cómo quedó (fase 9).**
+- Cookies `fm_acceso`, `fm_refresh` y `fm_sesion`, las tres `httpOnly`, `SameSite=Lax`, `Path=/`, `Secure` en
+  producción y con el vencimiento del refresh token. El access dura lo mismo que el refresh: cuando la API responde
+  401 el BFF lo renueva con `POST /api/auth/refresh` y reintenta una vez.
+- Si la renovación falla, el BFF borra las cookies y devuelve 401 `SESION_VENCIDA`, o `USUARIO_DESACTIVADO` si el
+  usuario fue desactivado. El cliente del navegador vuelve a `/login?error=sesion|desactivado`.
+- Un 403 `DEBE_CAMBIAR_PASSWORD` de la API reescribe `fm_sesion` con `debeCambiarPassword: true` y el navegador va a
+  `/cambiar-password`.
+- `POST /bff/auth/login` con un usuario que solo es alumno revoca el refresh recién emitido y responde 403
+  `SOLO_ALUMNO` sin dejar cookies. El login muestra el mensaje de arriba.
+- `?volver=` solo acepta rutas internas, para no permitir un open redirect.
+- La sesión firmada usa Web Crypto, que funciona igual en el middleware (edge) y en los route handlers (node). El
+  layout `(app)` la vuelve a validar en el server y se la pasa al store de Rematch (`sesion`, `ui`) ya en el primer
+  render. El estado del sidebar se recuerda en `localStorage`.
+- El BFF reenvía a la API solo los headers `Content-Type` y `Authorization`, más la API key. Nunca reenvía las
+  cookies del navegador.
+
+### 13.3 Identidad visual y UI
+
+Tema "Carbon & Crimson" en un único archivo de tema MUI (`src/theme/tema.ts`), solo oscuro: los mismos tokens y
+pilares que la app (sección 11), Space Grotesk / Inter / JetBrains Mono con `next/font`, logo e isotipo de
+`formio-app/assets/brand` (favicon generado del isotipo). Cards 8 px, inputs y botones 6 px, bordes `#27272A` sin
+sombras pesadas. Sidebar con el wordmark y el botón de colapsar arriba (colapsada: íconos con tooltip; < 900 px:
+drawer temporal con hamburguesa), topbar con título, breadcrumbs en detalle y menú de usuario. Formularios a todo el
+ancho en 3/2/1 columnas, acciones abajo a la derecha. Espaciado múltiplo de 4, padding de página 24 px (16 mobile),
+áreas táctiles ≥ 44 px. Tablas con encabezado fijo, paginación y orden server-side, búsqueda con debounce de 300 ms,
+filtros en chips, fila clickeable y acciones en "⋯". Skeletons, empty states, errores con Reintentar, toasts,
+confirmación en acciones destructivas y aviso de cambios sin guardar. Fechas `30/12/2026`, números con coma.
+
+### 13.4 Pantallas → endpoints
+
+| Ruta | Endpoints |
+|---|---|
+| `/login`, `/cambiar-password` | `/bff/auth/login`, `/bff/auth/cambiar-password` (→ `POST /api/auth/cambiar-password`) |
+| `/` Dashboard | `GET /api/seguimiento/dashboard?profeId` (admin: selector de profe con `GET /api/usuarios?rol=profe`) |
+| `/alumnos` | `GET /api/usuarios?rol=alumno&…` · alta `POST /api/usuarios/alumnos` (con plantilla opcional) |
+| `/alumnos/[id]` | ficha y pestañas de 12.6, plan de 12.5, notas; acciones `PUT /api/usuarios/{id}`, `resetear-password`, `activar`/`desactivar`, `PUT /api/usuarios/{id}/profe` |
+| `/plantillas`, `/plantillas/nueva`, `/plantillas/[id]` | 12.4 y asignación 12.5 |
+| `/ejercicios` | 12.3 |
+| `/profes` (solo admin) | `GET /api/usuarios?rol=profe`, `POST /api/usuarios/profes` |
+| `/mi-cuenta` | `GET/PUT /api/auth/yo`, `POST /api/auth/cambiar-password` |
+
+Mensaje de WhatsApp del alta de alumno: "Hola {nombre}! Ya tenés tu acceso a Formio. Descargá la app acá
+https://formio.canchayasoft.com/descargar y entrá con {email} y la contraseña {temporal}. La primera vez te va a pedir
+que la cambies." El de un profe nuevo cambia el link de la app por el de la web `https://formio.canchayasoft.com`.
+
+**Cómo quedó (fase 10: dashboard, alumnos y ficha).**
+- **Dashboard.** Los KPIs y la lista "Necesitan atención" agrupada por alumno: sin entrenar (o "Nunca entrenó"),
+  plan terminado y sin pesaje hoy, cada uno con un chip. Cada fila lleva a la ficha. Abajo, los últimos logros y la
+  adherencia por alumno, con los más bajos primero. El admin filtra por profe con `?profeId`.
+- **`/alumnos`.** DataGrid con paginación y orden server-side (`orden=nombre|email|ultimoPesaje|adherencia`,
+  `direccion`), búsqueda con debounce de 300 ms y filtros en chips: estado (activos por defecto), con o sin plan y,
+  para el admin, profe. La fila abre la ficha y "⋯" ofrece editar, resetear contraseña, reasignar profe (solo admin) y
+  activar o desactivar.
+- **Alta.** El profe a cargo es obligatorio para el admin; para un profe queda él mismo. La plantilla es opcional, con
+  la fecha de inicio por defecto en el próximo lunes. El modal de la contraseña temporal no se cierra con Escape ni
+  tocando afuera, solo con "Listo, ya lo guardé", y después lleva a la ficha.
+- **Ficha.** La pestaña activa queda en la URL (`?tab=`). Un 404 de la API muestra "No encontramos este alumno, o no
+  está a tu cargo.".
+  - **Progreso:** filtros 1M, 3M y Todo. "Todo" no manda `desde`, así que la API arranca en el peso inicial.
+  - **Entrenamientos:** los últimos 90 días; las series se cargan al expandir cada sesión.
+  - **Comidas:** un calendario de 5 semanas de lunes a domingo, con un borde que indica si el día quedó dentro del
+    objetivo (±10 %), por debajo o por arriba.
+  - **Plan:** la semana vigente como la ve la app, más el historial de planes.
+  - **Notas:** solo se pueden editar las propias (`editable`).
+- **Gráfico de peso.** Igual que en la app: sin curvas, la media móvil se dibuja desde 3 pesajes, como máximo 6
+  etiquetas en el eje X, el objetivo como línea punteada y una marca del peso inicial.
+
+**Cómo quedó (fase 11: ejercicios).**
+- **Grilla de cards.** Imagen 4:3 que alterna las 2 cada 600 ms al pasar el mouse o con foco, nombre, músculo y chip
+  de origen.
+- **Filtros.** Texto (debounce de 300 ms), músculo y equipamiento con las opciones de `GET /api/ejercicios/filtros`,
+  y origen en chips.
+- **Paginación infinita.** De 30 en 30, con un `IntersectionObserver` y además un botón "Cargar más" para
+  accesibilidad. Al cambiar un filtro vuelve a la página 1 sin pedir una página del filtro anterior.
+- **Detalle.** Drawer con las imágenes animadas siempre, músculos, equipamiento e instrucciones numeradas. Si `editable`
+  es true, muestra "Editar" (en uno del catálogo, "Editar traducción").
+- **Alta y edición** (`/ejercicios/nuevo`, `/ejercicios/[id]/editar`).
+  - Formulario en columnas con las mismas validaciones que la API (`ReglasEjercicio`). Las instrucciones se escriben
+    un paso por línea y se mandan unidas con `\n`.
+  - 2 cargas de imagen con drag and drop y preview, que validan en el navegador jpg, png o webp de hasta 2 MB.
+  - Al guardar, primero hace POST o PUT del ejercicio y después las imágenes: `POST /api/ejercicios/{id}/imagenes/{n}`
+    multipart con el campo `archivo`, y `DELETE` para las que se quitaron. Si una imagen falla, el ejercicio igual
+    queda guardado y lo avisa.
+  - En los del catálogo, las imágenes quedan bloqueadas.
+
+**Cómo quedó (fase 12: plantillas, editor y asignación).**
+- **`/plantillas`.** Grilla de cards con nombre, objetivo, nivel, semanas, días por semana, chip "Global" o "Propia" y
+  alumnos con el plan activo. Filtros: búsqueda (300 ms), objetivo, nivel y alcance (todas, propias, globales). El
+  menú "⋯" ofrece abrir, duplicar (`POST /api/plantillas/{id}/duplicar`), asignar y eliminar. Eliminar se habilita solo
+  si la plantilla es editable y no tiene asignaciones activas, y pide confirmación.
+- **Editor** (`/plantillas/nueva`, `/plantillas/[id]`).
+  - Arriba, la card de datos en columnas. El admin tiene un switch "Global", prendido por defecto en una plantilla
+    nueva; para un profe la plantilla siempre es propia.
+  - Semanas en pestañas con scroll. Un "+" agrega una semana con una rutina A vacía. Un único menú "⋯" junto al "+"
+    actúa sobre la semana abierta: duplicar a continuación, duplicar al final, mover a la izquierda o a la derecha y
+    eliminar (con confirmación; la última semana no se puede eliminar).
+  - Rutinas como cards que se reordenan arrastrando o con el teclado. Tienen letra y nombre editables inline y el día
+    sugerido. Duplicar una rutina la deja a continuación con la siguiente letra libre de la semana.
+  - Ejercicios con handle de arrastre, miniatura de 48 px y campos inline. Un selector de tipo (Reps, Segundos,
+    Minutos) muestra reps mín/máx o la duración. En "Minutos" las series quedan en 1, como en el generador.
+  - "Agregar ejercicio" abre el selector con búsqueda, filtros, miniaturas animadas y selección múltiple. Los agregados
+    entran con 3 series, 10–12 reps y 90 s de descanso.
+  - Todas las operaciones (agregar, duplicar, mover, eliminar) cambian el árbol en el navegador. Guardar manda el árbol
+    completo en un solo `PUT /api/plantillas/{id}`, o `POST /api/plantillas` si es nueva, y después abre su página. Los
+    elementos duplicados o nuevos van sin `id`. Los endpoints de duplicado de la API se usan solo para duplicar una
+    plantilla entera.
+  - Las validaciones son las de `ArbolPlan.Validar`, con los mismos campos (`semanas[0].rutinas[1].ejercicios[2].series`).
+    Se muestran inline después del primer intento de guardar, y la pestaña de una semana con errores lleva un punto
+    rojo. Si la API devuelve errores de validación, se ubican en el mismo lugar y se abre la semana del primero.
+  - Barra inferior fija con el estado ("Cambios sin guardar", "Todo guardado" o "N campos para revisar"), "Vista
+    previa", "Descartar" (con confirmación) y "Guardar". Salir con cambios pide confirmación, tanto al cerrar la pestaña
+    como al tocar un link interno.
+  - "Vista previa" muestra un diálogo de ancho de teléfono con la semana como en la app ("Semana X de N", rutinas y
+    prescripciones) y chips para cambiar de semana.
+  - Una plantilla que no es editable (una global para un profe) se abre en solo lectura con "Duplicar para editar".
+- **Plan de un alumno** (`/alumnos/[id]/plan`). Usa el mismo editor de árbol y guarda con `PUT /api/alumnos/{id}/plan`.
+  Si el alumno sigue el plan generado, el editor arranca con ese contenido y el nombre "Plan personalizado", y avisa que
+  al guardar pasa a ser un plan propio del alumno. Sin plan muestra un estado vacío.
+- **Asignar** (diálogo desde la plantilla o desde la ficha). Selector múltiple de alumnos con búsqueda y fecha de inicio,
+  por defecto el próximo lunes. Antes de confirmar avisa qué alumnos ya tienen un plan activo que se va a cerrar.
+
+**Cómo quedó (fase 13: profes y mi cuenta).**
+- **`/profes`** (solo admin: el middleware manda a un profe al dashboard, y el BFF corta `GET /api/usuarios?rol=profe`
+  y `POST /api/usuarios/profes`). DataGrid con nombre, email, cantidad de alumnos, alta y estado, con búsqueda de
+  300 ms y filtro de estado. La cantidad de alumnos no se puede ordenar porque la API no ofrece ese orden. Tocar la fila
+  o "Ver sus alumnos" abre `/alumnos?profeId={id}`, que para el admin arranca con ese profe en el filtro. El menú "⋯"
+  ofrece además editar, resetear contraseña y activar o desactivar.
+- **`/profes/nuevo`.** Nombre, apellido, email y teléfono en columnas. Muestra el mismo modal de la contraseña temporal,
+  con el mensaje de WhatsApp que lleva el link de la web en lugar del de la app.
+- **`/mi-cuenta`.** "Mis datos" muestra los roles. Se editan nombre, apellido y teléfono; el email queda de solo lectura
+  porque `PUT /api/auth/yo` no lo acepta. Debajo, el cambio de contraseña con las mismas reglas que
+  `/cambiar-password`.
+- **Decisión:** Mi cuenta usa su propio route handler, `/bff/auth/yo` (GET y PUT), en lugar del proxy genérico. Después
+  de guardar, reescribe la cookie de sesión firmada con el nombre nuevo. Si no lo hiciera, el menú del usuario volvería
+  a mostrar el nombre viejo al recargar. El mismo helper (`actualizarSesion`) marca `debeCambiarPassword` cuando la API
+  devuelve 403 `DEBE_CAMBIAR_PASSWORD`.
+
+### 13.5 Deploy
+
+- `Dockerfile` multi-stage (deps → build → runner `node:22-alpine` con el output standalone), usuario no root,
+  puerto 3000.
+- `deploy/docker-compose.yml` en `/opt/formio-web`: servicio `formio-web` con la imagen de GHCR, `127.0.0.1:3010:3000`,
+  red externa `formio-net`, `restart: unless-stopped`, `env_file: .env`, `API_INTERNAL_URL=http://formio-api:8080` fijo.
+- GitHub Actions (`.github/workflows/deploy.yml`): en push a `main` → lint + typecheck + tests + build → imagen a GHCR
+  (`ghcr.io/<GHCR_USERNAME>/formio-web:<sha>` y `:latest`) → SSH al VPS → `docker login` → genera
+  `/opt/formio-web/.env` → `docker compose pull` y `up -d` → smoke test a `http://127.0.0.1:3010/login` (200); si falla,
+  vuelve a la imagen anterior.
+- Secrets del repo `formio-web`: `GHCR_USERNAME`, `GHCR_TOKEN`, `VPS_HOST`, `VPS_PORT`, `VPS_USER`, `VPS_SSH_KEY`,
+  `FORMIO_API_KEY`, `SESSION_SECRET`.
+
+**Cómo quedó (fase 14).**
+- **`Dockerfile`.**
+  - El build no necesita ningún secret: la web no usa variables `NEXT_PUBLIC_*`, así que la imagen no lleva ninguno.
+    `FORMIO_API_KEY` y `SESSION_SECRET` entran recién al arrancar, desde `.env`.
+  - El runner corre con el usuario `nextjs` (uid 1001), `TZ=America/Argentina/Cordoba`, y tiene un `HEALTHCHECK`
+    contra `/login`.
+  - `.dockerignore` deja afuera `tests`, `deploy`, `.env*` y `.next`.
+- **`deploy/docker-compose.yml`.** Proyecto `formio-web`, contenedor `formio-web`. Si falta `FORMIO_WEB_IMAGEN` en el
+  `.env`, compose falla con un mensaje claro.
+- **`.github/workflows/ci.yml`.** Lint, typecheck, tests y build en cada PR. Es un workflow reutilizable, así el deploy
+  lo llama sin correr todo dos veces (mismo esquema que `formio-api`).
+- **`.github/workflows/deploy.yml`.**
+  1. CI, y después build y push a GHCR con caché de GitHub Actions.
+  2. Copia `docker-compose.yml` a `/opt/formio-web` por SCP.
+  3. Por SSH:
+     - verifica que exista `formio-net`;
+     - valida los secrets: que no estén vacíos, que no tengan comillas simples ni saltos de línea, y que
+       `SESSION_SECRET` tenga al menos 32 caracteres;
+     - hace `docker login`;
+     - escribe el `.env` con `umask 077`: `FORMIO_WEB_IMAGEN`, `FORMIO_API_KEY` y `SESSION_SECRET`;
+     - corre `compose pull` y `up -d`;
+     - hace hasta 6 intentos de smoke test, cada 5 s, esperando 200 en `/login`.
+  4. Si el smoke test falla, muestra los logs y reescribe el `.env` con la imagen anterior (la lee del `.env` previo)
+     antes de levantarla de nuevo. En el primer deploy no hay una imagen anterior a la que volver.
+- **Tests de la web** (fases 9 a 14): 9 archivos, 94 tests.
+  - Formularios con zod.
+  - Middleware: redirecciones por rol y por `debeCambiarPassword`, y el bloqueo de llamadas de admin en el BFF.
+  - Editor de plantillas: agregar, reordenar y duplicar semana, rutina y ejercicio, validaciones y el árbol que se
+    guarda.
+  - Modal de contraseña temporal y mensajes de WhatsApp.
+  - Menús por rol, profes, Mi cuenta, y `/bff/auth/yo` en el runtime de node.
+- **Valores a cargar.** `FORMIO_API_KEY` es la misma clave que usa la API. `SESSION_SECRET` es nueva: generala con
+  `openssl rand -base64 48`.
+
+### 13.6 nginx
+
+Bloques a agregar en el `server` de `formio.canchayasoft.com`. Los bloques actuales de `/api`, `/health` y `/media`
+quedan como están. nginx elige siempre el prefijo más largo, así que `location /` no les gana a ellos, y
+`location = /descargar` gana por ser exacto. Si el `server` ya tiene un `location /`, este lo reemplaza.
+
+```nginx
+# Web de gestión (formio-web): todo lo que no sea /api, /health, /media ni /descargar.
+location / {
+    proxy_pass http://127.0.0.1:3010;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Las imágenes de ejercicios (hasta 2 MB cada una) pasan por /bff/api como multipart.
+    client_max_body_size 5m;
+}
+
+# APK más reciente de la app (lo copia el workflow de formio-app).
+location = /descargar {
+    alias /opt/formio/descargas/formio.apk;
+    types { }
+    default_type application/vnd.android.package-archive;
+    add_header Content-Disposition 'attachment; filename="formio.apk"' always;
+    add_header Cache-Control "no-cache" always;
+}
+```
+
+En el `location /api` que ya existe, confirmá que esté
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Es lo que permite que el rate limit del login cuente
+por IP real (sección 12.1). Si falta, todo sigue funcionando, pero con un solo cupo de intentos para todos.
+
+Notas:
+- En nginx, un `add_header` dentro de un `location` hace que ese bloque no herede los `add_header` del `server`, por
+  ejemplo HSTS. Si el `server` define HSTS con `add_header`, repetilo dentro de `location = /descargar`. La web manda
+  sus propios encabezados de seguridad, así que `location /` no lo necesita.
+- La carpeta `/opt/formio/descargas` la crea el workflow de la app. El usuario de nginx (`www-data`) tiene que poder
+  leer el archivo, que se sube con permisos 644.
+- Para aplicarlo: `sudo nginx -t && sudo systemctl reload nginx`.
+
+## 14. App Android: multiusuario
+
+- Login con `debeCambiarPassword: true` → pantalla obligatoria de cambio de contraseña (mismas reglas que la web:
+  8+ caracteres, una letra y un número) antes de entrar; al cambiarla guarda los tokens nuevos.
+- 401 `USUARIO_DESACTIVADO` → cierra la sesión con el mensaje "Tu usuario está desactivado. Hablá con tu profe.".
+  403 `DEBE_CAMBIAR_PASSWORD` (o 401 con ese código) → va a la pantalla de cambio de contraseña.
+- 429 `LIMITE_COACH` → en el Coach: "Llegaste al límite de mensajes de hoy. Mañana seguimos." (sin perder lo escrito).
+- Gym muestra el nombre del plan y "Semana X de N" (de `plan` en `rutina-del-dia` / `GET /api/plan`).
+- Workflow del APK: además del artifact, copia el APK por SCP a `/opt/formio/descargas/formio.apk` (reemplaza el
+  anterior; sube a un temporal y lo mueve, así nunca se sirve a medias). Secrets nuevos del repo `formio-app`:
+  `VPS_HOST`, `VPS_PORT`, `VPS_USER`, `VPS_SSH_KEY`.
+
+**Cómo quedó (fase 15).** Para el dueño no cambia nada: su login devuelve `debeCambiarPassword: false` y sigue con el
+plan generado, ahora con el encabezado "Semana X".
+- **Sesión.**
+  - `SessionStatus` suma `mustChangePassword`.
+  - El flag `debeCambiarPassword` del login y del refresh se guarda en el Keystore junto con los tokens
+    (`formio.debe_cambiar_password`). Así, si se cierra la app sin cambiar la contraseña, al abrirla vuelve a la pantalla
+    obligatoria.
+  - Mientras dure ese estado, el router solo deja entrar a `/cambiar-password`.
+- **Pantalla de cambio de contraseña.**
+  - Campos: contraseña actual o temporal, nueva y repetición, con las reglas visibles y marcadas en vivo, y "Salir"
+    para cerrar la sesión.
+  - Valida en la app lo mismo que la API, incluido que la nueva sea distinta de la actual.
+  - Llama a `POST /api/auth/cambiar-password` y guarda los tokens que devuelve. Los errores de validación de la API se
+    muestran en su campo.
+- **Interceptor.**
+  - 403 o 401 `DEBE_CAMBIAR_PASSWORD`, por ejemplo cuando le resetean la contraseña con la app abierta: marca la sesión y
+    va a la pantalla, sin borrar los tokens.
+  - 401 `USUARIO_DESACTIVADO`, en cualquier pedido o en el refresh: borra los tokens, vuelve al login y muestra el aviso
+    "Tu usuario está desactivado. Hablá con tu profe.". El login de un usuario desactivado muestra el mismo mensaje.
+  - El worker de recordatorios no consulta nada mientras la contraseña sea temporal, y ante esos dos códigos no
+    reintenta.
+- **Coach.** 429 `LIMITE_COACH` muestra "Llegaste al límite de mensajes de hoy. Mañana seguimos." y devuelve el texto al
+  input.
+- **Gym.**
+  - Encabezado con el nombre del plan, "Semana X de N" (solo "Semana X" en el plan generado, que no tiene
+    `cantidadSemanas`) y un chip "Terminado". Los datos salen de `plan` en `rutina-del-dia`.
+  - Pasada la última semana se muestra "Semana N de N", porque la API repite la última.
+  - La card de hoy muestra solo la fase, porque la semana ya está arriba.
+- **Workflow del APK.**
+  - Después de subir el artifact verifica los 4 secrets `VPS_*`. Si falta alguno, el artifact queda igual y el job
+    falla avisando que no se publicó.
+  - Crea `/opt/formio/descargas`, sube el archivo como `formio.apk.subiendo`, lo pasa a 644 y lo renombra a
+    `formio.apk` con `mv`, que es atómico.
+  - El `VPS_USER` es el mismo que usa el deploy de la API, que ya escribe en `/opt/formio`.
+- **Tests.**
+  - Interceptor: desactivado en el pedido y en el refresh, y `DEBE_CAMBIAR_PASSWORD`.
+  - Repositorio: login con temporal, cambio de contraseña, errores por campo y desactivado.
+  - Flujo de pantallas: temporal, reglas, errores, entrada a la app, reapertura y reseteo con la app abierta.
+  - Coach con `LIMITE_COACH`, y Gym con el plan asignado.
+  - El golden de Gym se regeneró por el encabezado nuevo.

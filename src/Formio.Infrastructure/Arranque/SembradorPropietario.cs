@@ -1,7 +1,10 @@
 using Formio.Application.Comunes;
 using Formio.Application.Comunes.Interfaces;
 using Formio.Domain.Entidades;
+using Formio.Domain.Enums;
 using Formio.Infrastructure.Configuracion;
+using Formio.Infrastructure.Jobs;
+using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,9 +30,23 @@ public sealed class SembradorPropietario(
             Secretos.Leer(configuracion, Secretos.OwnerPassword)!,
             cancellationToken);
 
-        var perfil = await servicios.GetRequiredService<IFormioDbContext>().PerfilAsync(cancellationToken);
-        servicios.GetRequiredService<IProgramadorJobs>().ProgramarRecordatorios(perfil!);
-        logger.LogInformation("Dueño y jobs de recordatorios listos");
+        JobsFormio.Registrar(servicios.GetRequiredService<IRecurringJobManager>(), servicios.GetRequiredService<IReloj>().Zona);
+        logger.LogInformation("Dueño y job de recordatorios listos");
+
+        // Plantilla global "Inicial bajo impacto": se crea si ya está importado el catálogo (si no, al importar).
+        try
+        {
+            var creada = await servicios.GetRequiredService<MediatR.ISender>()
+                .Send(new Application.Funcionalidades.Plantillas.SembrarPlantillaInicialComando(), cancellationToken);
+            if (creada is { EsExitoso: true, Value: true })
+            {
+                logger.LogInformation("Plantilla global {Nombre} creada", Domain.Gimnasio.PlantillaInicialBajoImpacto.Nombre);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "No se pudo sembrar la plantilla inicial; se reintenta al importar el catálogo");
+        }
 
         await PrepararBucketAsync(servicios.GetRequiredService<IAlmacenObjetos>(), cancellationToken);
     }
@@ -64,8 +81,9 @@ public sealed class SembradorPropietario(
     public static async Task SembrarAsync(
         IFormioDbContext db, IHasherPassword hasher, IReloj reloj, string email, string password, CancellationToken ct)
     {
-        // Hay un solo usuario: si ya existe (aunque el secret cambie de email) se actualiza, nunca se crea otro.
-        var usuario = await db.Usuarios.OrderBy(u => u.FechaCreacion).FirstOrDefaultAsync(ct);
+        // El dueño es el usuario más antiguo: si ya existe (aunque el secret cambie de email) se actualiza, nunca se
+        // crea otro. Tiene siempre los roles admin y alumno.
+        var usuario = await db.Usuarios.Include(u => u.Roles).OrderBy(u => u.FechaCreacion).FirstOrDefaultAsync(ct);
         if (usuario is null)
         {
             usuario = Usuario.Crear(email, hasher.Hashear(password), reloj.UtcAhora);
@@ -85,6 +103,13 @@ public sealed class SembradorPropietario(
             {
                 usuario.ActualizarPassword(hasher.Hashear(password));
             }
+        }
+
+        usuario.AgregarRol(RolUsuario.Admin);
+        usuario.AgregarRol(RolUsuario.Alumno);
+        if (!usuario.Activo)
+        {
+            usuario.Activar();
         }
 
         if (!await db.Perfiles.AnyAsync(p => p.UsuarioId == usuario.Id, ct))

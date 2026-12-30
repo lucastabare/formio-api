@@ -20,12 +20,12 @@ public sealed class DefinirPesoInicialValidador : AbstractValidator<DefinirPesoI
     }
 }
 
-public sealed class DefinirPesoInicialHandler(IFormioDbContext db, IReloj reloj, ISender mediador)
+public sealed class DefinirPesoInicialHandler(IFormioDbContext db, IReloj reloj, ISender mediador, IUsuarioActual usuario)
     : IRequestHandler<DefinirPesoInicialComando, Result<PerfilDto>>
 {
     public async Task<Result<PerfilDto>> Handle(DefinirPesoInicialComando request, CancellationToken cancellationToken)
     {
-        var perfil = await db.PerfilAsync(cancellationToken);
+        var perfil = await db.PerfilAsync(usuario.Id, cancellationToken);
         if (perfil is null)
         {
             return Error.NoEncontrado(CodigosError.PerfilNoEncontrado, "Todavía no hay perfil.");

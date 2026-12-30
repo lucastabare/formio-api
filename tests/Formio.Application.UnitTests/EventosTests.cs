@@ -183,12 +183,11 @@ public sealed class EntrenamientoCompletadoTests
 public sealed class PerfilYMedicionTests
 {
     [Fact]
-    public async Task Actualizar_el_perfil_recalcula_metricas_y_reprograma_los_jobs()
+    public async Task Actualizar_el_perfil_recalcula_metricas()
     {
         await using var e = await new Entorno().ConPropietario();
         await e.Enviar(new RegistrarPesoComando(null, 105m, null));
         await e.Enviar(new CrearComidaComando(null, TipoComida.Desayuno, null, null, [new ItemInput(null, "Yogur", 200, 120, 8, 14, 3)]));
-        e.Programador.ClearReceivedCalls();
 
         await e.Enviar(new ActualizarPerfilComando(38, Sexo.Masculino, 178, NivelActividad.Ligero, 85, 0.5m,
             [DiaSemana.Martes, DiaSemana.Jueves], new TimeOnly(20, 0), null, new TimeOnly(9, 30)));
@@ -196,7 +195,6 @@ public sealed class PerfilYMedicionTests
         var perfil = await e.Perfil();
         perfil.Should().BeEquivalentTo(new { Imc = 33.1m, TmbKcal = 1978, TdeeKcal = 2719, KcalObjetivo = 2170, ProteinaObjetivoG = 136 });
         perfil.DiasGym.Should().Equal(DayOfWeek.Tuesday, DayOfWeek.Thursday);
-        e.Programador.Received(1).ProgramarRecordatorios(Arg.Is<Perfil>(p => p.HoraLimitePeso == new TimeOnly(9, 30)));
         (await e.Leer(db => db.ResumenesDiarios.SingleAsync())).KcalObjetivo.Should().Be(2170);
     }
 

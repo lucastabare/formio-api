@@ -27,15 +27,16 @@ public sealed class AlimentoNoConsumidoFila
             : ExcepcionesTexto.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 }
 
-public sealed class ObtenerAlimentosNoConsumidosHandler(ILectura lectura)
+public sealed class ObtenerAlimentosNoConsumidosHandler(ILectura lectura, IUsuarioActual usuario)
     : IRequestHandler<ObtenerAlimentosNoConsumidosConsulta, Result<IReadOnlyList<AlimentoNoConsumidoDto>>>
 {
-    public const string Sql = "SELECT `Id`, `Nombre`, `ExcepcionesTexto` FROM `AlimentosNoConsumidos` ORDER BY `Orden`, `Nombre`";
+    public const string Sql =
+        "SELECT `Id`, `Nombre`, `ExcepcionesTexto` FROM `AlimentosNoConsumidos` WHERE `UsuarioId` = @UsuarioId ORDER BY `Orden`, `Nombre`";
 
     public async Task<Result<IReadOnlyList<AlimentoNoConsumidoDto>>> Handle(
         ObtenerAlimentosNoConsumidosConsulta request, CancellationToken cancellationToken)
     {
-        var filas = await lectura.ListarAsync<AlimentoNoConsumidoFila>(Sql, null, cancellationToken);
+        var filas = await lectura.ListarAsync<AlimentoNoConsumidoFila>(Sql, new { UsuarioId = usuario.Id }, cancellationToken);
         return Result.Exito<IReadOnlyList<AlimentoNoConsumidoDto>>(filas.Select(f => f.ADto()).ToList());
     }
 }
@@ -61,13 +62,13 @@ public sealed class ReemplazarAlimentosNoConsumidosValidador : AbstractValidator
     }
 }
 
-public sealed class ReemplazarAlimentosNoConsumidosHandler(IFormioDbContext db, ISender mediador)
+public sealed class ReemplazarAlimentosNoConsumidosHandler(IFormioDbContext db, ISender mediador, IUsuarioActual usuario)
     : IRequestHandler<ReemplazarAlimentosNoConsumidosComando, Result<IReadOnlyList<AlimentoNoConsumidoDto>>>
 {
     public async Task<Result<IReadOnlyList<AlimentoNoConsumidoDto>>> Handle(
         ReemplazarAlimentosNoConsumidosComando request, CancellationToken cancellationToken)
     {
-        var actuales = await db.AlimentosNoConsumidos.ToListAsync(cancellationToken);
+        var actuales = await db.AlimentosNoConsumidos.Where(a => a.UsuarioId == usuario.Id).ToListAsync(cancellationToken);
         db.AlimentosNoConsumidos.RemoveRange(actuales);
         for (var i = 0; i < request.Items.Count; i++)
         {

@@ -34,4 +34,20 @@ public static class CodigosError
     public const string AlmacenamientoNoDisponible = "ALMACENAMIENTO_NO_DISPONIBLE";
     public const string SinPeso = "SIN_PESO";
     public const string ImportacionNoEncontrada = "IMPORTACION_NO_ENCONTRADA";
+    public const string UsuarioDesactivado = "USUARIO_DESACTIVADO";
+    public const string DebeCambiarPassword = "DEBE_CAMBIAR_PASSWORD";
+    public const string SinPermiso = "SIN_PERMISO";
+    public const string UsuarioNoEncontrado = "USUARIO_NO_ENCONTRADO";
+    public const string EmailEnUso = "EMAIL_EN_USO";
+    public const string UsuarioProtegido = "USUARIO_PROTEGIDO";
+    public const string PasswordIncorrecta = "PASSWORD_INCORRECTA";
+    public const string ProfeInvalido = "PROFE_INVALIDO";
+    public const string LimiteCoach = "LIMITE_COACH";
+    public const string PlantillaNoEncontrada = "PLANTILLA_NO_ENCONTRADA";
+    public const string PlantillaConAsignaciones = "PLANTILLA_CON_ASIGNACIONES";
+    public const string SemanaNoEncontrada = "SEMANA_NO_ENCONTRADA";
+    public const string RutinaNoEncontrada = "RUTINA_NO_ENCONTRADA";
+    public const string ImagenInvalida = "IMAGEN_INVALIDA";
+    public const string PlanAsignado = "PLAN_ASIGNADO";
+    public const string NotaNoEncontrada = "NOTA_NO_ENCONTRADA";
 }

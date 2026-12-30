@@ -14,3 +14,11 @@ CREATE TABLE IF NOT EXISTS `Alimentos` (
     UNIQUE KEY `UX_Alimentos_Nombre` (`Nombre`),
     KEY `IX_Alimentos_Categoria` (`Categoria`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- Multiusuario: quién cargó un alimento personalizado (el catálogo es compartido; sin FK para no atarlo a un usuario).
+SET @aplicar = (SELECT COUNT(*) = 0 FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Alimentos' AND COLUMN_NAME = 'CreadoPorId');
+SET @sentencia = IF(@aplicar, 'ALTER TABLE `Alimentos` ADD COLUMN `CreadoPorId` CHAR(36) COLLATE utf8mb4_bin NULL AFTER `EsPersonalizado`', 'DO 0');
+PREPARE alterar FROM @sentencia;
+EXECUTE alterar;
+DEALLOCATE PREPARE alterar;

@@ -50,7 +50,10 @@ public sealed class Alimento : Entidad
 
     public bool EsPersonalizado { get; private set; }
 
-    public static Alimento Crear(DatosAlimento datos, bool esPersonalizado) => new()
+    /// <summary>Usuario que cargó el alimento personalizado (el catálogo es compartido).</summary>
+    public Guid? CreadoPorId { get; private set; }
+
+    public static Alimento Crear(DatosAlimento datos, bool esPersonalizado, Guid? creadoPorId = null) => new()
     {
         Nombre = datos.Nombre.Trim(),
         Categoria = datos.Categoria.Trim(),
@@ -61,7 +64,8 @@ public sealed class Alimento : Entidad
         FibraPor100g = datos.FibraPor100g,
         GramosPorUnidad = datos.GramosPorUnidad,
         NombreUnidad = string.IsNullOrWhiteSpace(datos.NombreUnidad) ? null : datos.NombreUnidad.Trim(),
-        EsPersonalizado = esPersonalizado
+        EsPersonalizado = esPersonalizado,
+        CreadoPorId = creadoPorId
     };
 
     public Nutrientes Para(decimal gramos) => new Nutrientes(

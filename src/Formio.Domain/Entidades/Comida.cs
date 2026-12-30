@@ -6,7 +6,7 @@ namespace Formio.Domain.Entidades;
 
 public sealed record DatosItem(Guid? AlimentoId, string Descripcion, decimal Gramos, Nutrientes Nutrientes, OrigenItem Origen);
 
-public sealed class Comida : Entidad
+public sealed class Comida : EntidadDeUsuario
 {
     private readonly List<ComidaItem> _items = [];
 

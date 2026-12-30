@@ -32,15 +32,16 @@ public sealed class ListarNotificacionesValidador : AbstractValidator<ListarNoti
     }
 }
 
-public sealed class ListarNotificacionesHandler(ILectura lectura)
+public sealed class ListarNotificacionesHandler(ILectura lectura, IUsuarioActual usuario)
     : IRequestHandler<ListarNotificacionesConsulta, Result<Paginado<NotificacionDto>>>
 {
-    private const string Filtro = "WHERE (@SoloNoLeidas = 0 OR `Leida` = 0)";
+    private const string Filtro = "WHERE `UsuarioId` = @UsuarioId AND (@SoloNoLeidas = 0 OR `Leida` = 0)";
 
     public async Task<Result<Paginado<NotificacionDto>>> Handle(ListarNotificacionesConsulta request, CancellationToken cancellationToken)
     {
         var parametros = new
         {
+            UsuarioId = usuario.Id,
             SoloNoLeidas = request.SoloNoLeidas ? 1 : 0,
             Saltear = (request.Pagina - 1) * request.Tamanio,
             request.Tamanio
@@ -65,22 +66,22 @@ public sealed record CantidadNoLeidasDto(int Cantidad);
 
 public sealed record ContarNoLeidasConsulta : IRequest<Result<CantidadNoLeidasDto>>;
 
-public sealed class ContarNoLeidasHandler(ILectura lectura) : IRequestHandler<ContarNoLeidasConsulta, Result<CantidadNoLeidasDto>>
+public sealed class ContarNoLeidasHandler(ILectura lectura, IUsuarioActual usuario) : IRequestHandler<ContarNoLeidasConsulta, Result<CantidadNoLeidasDto>>
 {
-    public const string Sql = "SELECT COUNT(*) FROM `Notificaciones` WHERE `Leida` = 0";
+    public const string Sql = "SELECT COUNT(*) FROM `Notificaciones` WHERE `UsuarioId` = @UsuarioId AND `Leida` = 0";
 
     public async Task<Result<CantidadNoLeidasDto>> Handle(ContarNoLeidasConsulta request, CancellationToken cancellationToken) =>
-        new CantidadNoLeidasDto(await lectura.EscalarAsync<int>(Sql, null, cancellationToken));
+        new CantidadNoLeidasDto(await lectura.EscalarAsync<int>(Sql, new { UsuarioId = usuario.Id }, cancellationToken));
 }
 
 public sealed record MarcarNotificacionLeidaComando(Guid Id) : IRequest<Result>;
 
-public sealed class MarcarNotificacionLeidaHandler(IFormioDbContext db, IReloj reloj)
+public sealed class MarcarNotificacionLeidaHandler(IFormioDbContext db, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<MarcarNotificacionLeidaComando, Result>
 {
     public async Task<Result> Handle(MarcarNotificacionLeidaComando request, CancellationToken cancellationToken)
     {
-        var notificacion = await db.Notificaciones.FirstOrDefaultAsync(n => n.Id == request.Id, cancellationToken);
+        var notificacion = await db.Notificaciones.FirstOrDefaultAsync(n => n.Id == request.Id && n.UsuarioId == usuario.Id, cancellationToken);
         if (notificacion is null)
         {
             return Error.NoEncontrado(CodigosError.NotificacionNoEncontrada, "No existe esa notificación.");
@@ -96,12 +97,12 @@ public sealed record MarcadasDto(int Marcadas);
 
 public sealed record MarcarTodasLeidasComando : IRequest<Result<MarcadasDto>>;
 
-public sealed class MarcarTodasLeidasHandler(IFormioDbContext db, IReloj reloj)
+public sealed class MarcarTodasLeidasHandler(IFormioDbContext db, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<MarcarTodasLeidasComando, Result<MarcadasDto>>
 {
     public async Task<Result<MarcadasDto>> Handle(MarcarTodasLeidasComando request, CancellationToken cancellationToken)
     {
-        var noLeidas = await db.Notificaciones.Where(n => !n.Leida).ToListAsync(cancellationToken);
+        var noLeidas = await db.Notificaciones.Where(n => n.UsuarioId == usuario.Id && !n.Leida).ToListAsync(cancellationToken);
         noLeidas.ForEach(n => n.MarcarLeida(reloj.Ahora));
         await db.SaveChangesAsync(cancellationToken);
         return new MarcadasDto(noLeidas.Count);
@@ -118,7 +119,9 @@ public sealed class NotificarLogroHandler(IFormioDbContext db, IReloj reloj) : I
             return;
         }
 
-        db.Notificaciones.Add(Notificacion.Crear(TipoNotificacion.Logro, logro.Titulo, logro.Descripcion, reloj.Ahora));
+        var notificacion = Notificacion.Crear(TipoNotificacion.Logro, logro.Titulo, logro.Descripcion, reloj.Ahora);
+        notificacion.AsignarUsuario(logro.UsuarioId);
+        db.Notificaciones.Add(notificacion);
         await db.SaveChangesAsync(cancellationToken);
     }
 }

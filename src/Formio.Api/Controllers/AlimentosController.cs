@@ -1,10 +1,13 @@
+using Formio.Api.Configuracion;
 using Formio.Application.Funcionalidades.Alimentos;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Formio.Api.Controllers;
 
 [Route("api/alimentos")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class AlimentosController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpGet]

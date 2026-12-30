@@ -83,7 +83,7 @@ public sealed class PerfilFila
                `PesoActualKg`, `PesoInicialKg`, `FechaPesoInicial`, `PesoMinimoKg`, `Imc`, `TmbKcal`, `TdeeKcal`, `KcalObjetivo`,
                `ProteinaObjetivoG`, `PorcentajeGrasa`, `KgBajados`, `KgParaObjetivo`, `ProgresoObjetivoPct`, `FechaCalculo`
         FROM `Perfiles`
-        ORDER BY `Id`
+        WHERE `UsuarioId` = @UsuarioId
         LIMIT 1
         """;
 

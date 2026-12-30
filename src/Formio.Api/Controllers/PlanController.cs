@@ -1,10 +1,13 @@
+using Formio.Api.Configuracion;
 using Formio.Application.Funcionalidades.Plan;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Formio.Api.Controllers;
 
 [Route("api/plan")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class PlanController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpPost("generar")]
@@ -20,6 +23,7 @@ public sealed class PlanController(ISender mediador) : FormioBaseController(medi
 }
 
 [Route("api/admin/plan")]
+[Authorize(Policy = Politicas.SoloAdmin)]
 public sealed class AdminPlanController(ISender mediador) : FormioBaseController(mediador)
 {
     /// <summary>

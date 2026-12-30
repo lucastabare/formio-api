@@ -48,12 +48,12 @@ public sealed class ActualizarPerfilValidador : AbstractValidator<ActualizarPerf
     }
 }
 
-public sealed class ActualizarPerfilHandler(IFormioDbContext db, ISender mediador)
+public sealed class ActualizarPerfilHandler(IFormioDbContext db, ISender mediador, IUsuarioActual usuario)
     : IRequestHandler<ActualizarPerfilComando, Result<PerfilDto>>
 {
     public async Task<Result<PerfilDto>> Handle(ActualizarPerfilComando request, CancellationToken cancellationToken)
     {
-        var perfil = await db.PerfilAsync(cancellationToken);
+        var perfil = await db.PerfilAsync(usuario.Id, cancellationToken);
         if (perfil is null)
         {
             return Error.NoEncontrado(CodigosError.PerfilNoEncontrado, "Todavía no hay perfil.");

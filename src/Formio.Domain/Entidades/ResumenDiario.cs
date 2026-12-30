@@ -6,6 +6,8 @@ public sealed class ResumenDiario
     {
     }
 
+    public Guid UsuarioId { get; private set; }
+
     public DateOnly Fecha { get; private set; }
 
     public decimal KcalConsumidas { get; private set; }
@@ -30,7 +32,7 @@ public sealed class ResumenDiario
 
     public DateTime FechaCalculo { get; private set; }
 
-    public static ResumenDiario Crear(DateOnly fecha) => new() { Fecha = fecha };
+    public static ResumenDiario Crear(Guid usuarioId, DateOnly fecha) => new() { UsuarioId = usuarioId, Fecha = fecha };
 
     public void Actualizar(Nutrientes consumido, int cantidadComidas, int? kcalObjetivo, int? proteinaObjetivoG, DateTime ahora)
     {

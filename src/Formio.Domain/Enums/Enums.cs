@@ -123,3 +123,37 @@ public static class DiaSemanaExtensiones
 
     public static DiaSemana ADiaSemana(this DayOfWeek dia) => dia == DayOfWeek.Sunday ? DiaSemana.Domingo : (DiaSemana)(int)dia;
 }
+
+public enum RolUsuario
+{
+    Admin = 1,
+    Profe = 2,
+    Alumno = 3
+}
+
+public enum OrigenPlan
+{
+    Generado = 1,
+    Asignado = 2
+}
+
+public enum OrigenEjercicio
+{
+    Catalogo = 1,
+    Global = 2,
+    Propio = 3
+}
+
+public enum ObjetivoPlantilla
+{
+    BajarDePeso = 1,
+    Fuerza = 2,
+    General = 3
+}
+
+public enum NivelPlantilla
+{
+    Principiante = 1,
+    Intermedio = 2,
+    Avanzado = 3
+}

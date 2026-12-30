@@ -1,4 +1,5 @@
 using FluentValidation;
+using Formio.Application.Comunes;
 using Formio.Application.Comunes.Interfaces;
 using Formio.Domain.Comunes;
 using Formio.Domain.Entidades;
@@ -22,19 +23,33 @@ public sealed class LoginHandler(
     IFormioDbContext db,
     IHasherPassword hasher,
     IGeneradorTokens generador,
-    IReloj reloj) : IRequestHandler<LoginComando, Result<TokensDto>>
+    IReloj reloj,
+    LimitadorIntentosLogin limitador) : IRequestHandler<LoginComando, Result<TokensDto>>
 {
     private const string HashSenuelo = "$2a$12$C6UzMDM.H6dfI/f/IKcEeO5L0vC1cPZpF7r9g5RcQ0Z0hFqX7n5yK";
 
     public async Task<Result<TokensDto>> Handle(LoginComando request, CancellationToken cancellationToken)
     {
         var email = Usuario.Normalizar(request.Email);
-        var usuario = await db.Usuarios.FirstOrDefaultAsync(u => u.Email == email, cancellationToken);
+        if (limitador.EstaBloqueado(email))
+        {
+            return Error.DemasiadasSolicitudes(CodigosError.DemasiadosIntentos,
+                "Demasiados intentos fallidos con ese email. Esperá unos minutos.");
+        }
+
+        var usuario = await db.Usuarios.Include(u => u.Roles).FirstOrDefaultAsync(u => u.Email == email, cancellationToken);
 
         var valida = hasher.Verificar(request.Password, usuario?.PasswordHash ?? HashSenuelo);
         if (usuario is null || !valida)
         {
+            limitador.RegistrarFallo(email);
             return Error.NoAutorizado(CodigosError.CredencialesInvalidas, "Email o contraseña incorrectos.");
+        }
+
+        limitador.Reiniciar(email);
+        if (!usuario.Activo)
+        {
+            return Error.NoAutorizado(CodigosError.UsuarioDesactivado, "Tu usuario está desactivado. Hablá con tu profe.");
         }
 
         usuario.RegistrarLogin(reloj.UtcAhora);

@@ -23,7 +23,7 @@ public sealed record HistorialPesosDto(
     decimal? ProgresoObjetivoPct,
     DateOnly? FechaEstimadaObjetivo);
 
-public sealed record ObtenerHistorialPesosConsulta(DateOnly? Desde, DateOnly? Hasta) : IRequest<Result<HistorialPesosDto>>;
+public sealed record ObtenerHistorialPesosConsulta(DateOnly? Desde, DateOnly? Hasta) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<HistorialPesosDto>>;
 
 public sealed class ObtenerHistorialPesosValidador : AbstractValidator<ObtenerHistorialPesosConsulta>
 {
@@ -44,7 +44,7 @@ public sealed class PesajeFila
     public string? Nota { get; init; }
 }
 
-public sealed class ObtenerHistorialPesosHandler(ILectura lectura, IReloj reloj)
+public sealed class ObtenerHistorialPesosHandler(ILectura lectura, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<ObtenerHistorialPesosConsulta, Result<HistorialPesosDto>>
 {
     public const int DiasPorDefecto = 90;
@@ -52,7 +52,7 @@ public sealed class ObtenerHistorialPesosHandler(ILectura lectura, IReloj reloj)
     private const string SqlPesajes = """
         SELECT `Id`, `FechaHora`, `PesoKg`, `Nota`
         FROM `Pesajes`
-        WHERE `Fecha` BETWEEN @Desde AND @Hasta
+        WHERE `UsuarioId` = @UsuarioId AND `Fecha` BETWEEN @Desde AND @Hasta
         ORDER BY `FechaHora`
         """;
 
@@ -62,8 +62,8 @@ public sealed class ObtenerHistorialPesosHandler(ILectura lectura, IReloj reloj)
         var desde = request.Desde ?? hasta.AddDays(-(DiasPorDefecto - 1));
         var desdeConMargen = desde.AddDays(-(2 * AnalizadorPesos.VentanaDias));
 
-        var pesajes = await lectura.ListarAsync<PesajeFila>(SqlPesajes, new { Desde = desdeConMargen, Hasta = hasta }, cancellationToken);
-        var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, null, cancellationToken);
+        var pesajes = await lectura.ListarAsync<PesajeFila>(SqlPesajes, new { UsuarioId = usuario.Id, Desde = desdeConMargen, Hasta = hasta }, cancellationToken);
+        var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, new { UsuarioId = usuario.Id }, cancellationToken);
 
         var diarios = AnalizadorPesos.Diarios(pesajes.Select(p => (p.FechaHora, p.PesoKg)));
         var puntos = AnalizadorPesos.ConMediaMovil(diarios)

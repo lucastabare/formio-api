@@ -32,7 +32,10 @@ public sealed class VincularPlanConCatalogoHandler(IFormioDbContext db, ILogger<
     public async Task<Result<VinculoPlanDto>> Handle(VincularPlanConCatalogoComando request, CancellationToken cancellationToken)
     {
         var catalogo = await CatalogoPlan.IdsAsync(db, cancellationToken);
-        var puestos = await db.RutinaEjercicios.ToListAsync(cancellationToken);
+        // Solo los planes generados: los asignados ya apuntan al ejercicio elegido por el profe.
+        var generados = db.RutinasPlan
+            .Join(db.PlanesEntrenamiento.Where(p => p.Origen == Domain.Enums.OrigenPlan.Generado), r => r.PlanId, p => p.Id, (r, p) => r.Id);
+        var puestos = await db.RutinaEjercicios.Where(e => generados.Contains(e.RutinaId)).ToListAsync(cancellationToken);
 
         int vinculados = 0, corregidos = 0, yaVinculados = 0;
         var sinCatalogo = new SortedSet<string>(StringComparer.Ordinal);

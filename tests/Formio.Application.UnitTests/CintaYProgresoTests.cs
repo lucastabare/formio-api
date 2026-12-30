@@ -83,20 +83,14 @@ public sealed class CintaTests
     }
 
     [Fact]
-    public async Task Sin_cinta_no_hay_recordatorios_ni_jobs_de_la_daily()
+    public async Task Sin_cinta_no_hay_recordatorios_de_la_daily()
     {
         await using var e = await new Entorno().ConPropietario();
-        var perfil = await e.Perfil();
-        ProgramadorJobsHangfire.CronCinta(perfil, TipoRecordatorio.Cinta).Should().Be("25 9 * * 1,2,3,4,5");
-        ProgramadorJobsHangfire.CronCinta(perfil, TipoRecordatorio.CintaSeguimiento).Should().Be("30 11 * * 1,2,3,4,5");
 
         await e.Enviar(new ActualizarPerfilComando(38, Sexo.Masculino, 178, NivelActividad.Ligero, 85, 0.5m,
             [DiaSemana.Lunes], new TimeOnly(19, 0), null, new TimeOnly(10, 0), TieneCinta: false));
         await e.Enviar(new GenerarRecordatoriosDelDiaComando());
 
-        perfil = await e.Perfil();
-        ProgramadorJobsHangfire.CronCinta(perfil, TipoRecordatorio.Cinta).Should().BeNull();
-        e.Programador.Received().ProgramarRecordatorios(Arg.Is<Perfil>(p => !p.TieneCinta));
         (await e.Leer(db => db.Recordatorios.AnyAsync(r => r.Tipo == TipoRecordatorio.Cinta))).Should().BeFalse();
         (await e.Enviar(new VerificarRecordatorioComando(TipoRecordatorio.Cinta))).Valor().Should().BeFalse();
     }
@@ -277,7 +271,7 @@ public sealed class LecturasProgresoTests
     [Fact]
     public async Task Progreso_con_serie_diaria_ritmo_y_fecha_estimada()
     {
-        await using var e = new Entorno();
+        await using var e = new Entorno().Como(Guid.NewGuid(), RolUsuario.Alumno);
         ConPerfil(e, new PerfilFila
         {
             PesoInicialKg = 112m, PesoInicialManualKg = 112m, FechaPesoInicial = Hoy.AddDays(-27), FechaPesoInicialManual = Hoy.AddDays(-27),
@@ -310,7 +304,7 @@ public sealed class LecturasProgresoTests
     [Fact]
     public async Task Progreso_sin_perfil_ni_pesajes()
     {
-        await using var e = new Entorno();
+        await using var e = new Entorno().Como(Guid.NewGuid(), RolUsuario.Alumno);
         ConPerfil(e, null);
         ConPesajes(e, []);
 
@@ -355,7 +349,7 @@ public sealed class LecturasProgresoTests
     [Fact]
     public async Task Historial_de_calorias_por_defecto_30_dias_y_hasta_366()
     {
-        await using var e = new Entorno();
+        await using var e = new Entorno().Como(Guid.NewGuid(), RolUsuario.Alumno);
         ConPerfil(e, null);
         e.Lectura.ListarAsync<ResumenHistorialFila>(Arg.Any<string>(), Arg.Any<object?>(), Arg.Any<CancellationToken>())
             .Returns(new List<ResumenHistorialFila>());

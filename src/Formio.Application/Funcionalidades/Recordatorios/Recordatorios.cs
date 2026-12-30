@@ -21,14 +21,14 @@ public sealed class RecordatorioPendienteFila
     public DateTime FechaHoraProgramada { get; init; }
 }
 
-public sealed class ObtenerRecordatoriosPendientesHandler(ILectura lectura, IReloj reloj)
+public sealed class ObtenerRecordatoriosPendientesHandler(ILectura lectura, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<ObtenerRecordatoriosPendientesConsulta, Result<IReadOnlyList<RecordatorioPendienteDto>>>
 {
     private const string Sql = """
         SELECT r.`Id`, r.`Tipo`, n.`Titulo`, n.`Mensaje`, r.`FechaHoraProgramada`
         FROM `Recordatorios` r
         INNER JOIN `Notificaciones` n ON n.`Id` = r.`NotificacionId`
-        WHERE r.`Fecha` = @Hoy AND r.`Estado` = @Notificado AND r.`Entregado` = 0
+        WHERE r.`UsuarioId` = @UsuarioId AND r.`Fecha` = @Hoy AND r.`Estado` = @Notificado AND r.`Entregado` = 0
         ORDER BY r.`FechaHoraProgramada`
         """;
 
@@ -36,7 +36,7 @@ public sealed class ObtenerRecordatoriosPendientesHandler(ILectura lectura, IRel
         ObtenerRecordatoriosPendientesConsulta request, CancellationToken cancellationToken)
     {
         var filas = await lectura.ListarAsync<RecordatorioPendienteFila>(
-            Sql, new { Hoy = reloj.Hoy, Notificado = (int)EstadoRecordatorio.Notificado }, cancellationToken);
+            Sql, new { UsuarioId = usuario.Id, Hoy = reloj.Hoy, Notificado = (int)EstadoRecordatorio.Notificado }, cancellationToken);
         return Result.Exito<IReadOnlyList<RecordatorioPendienteDto>>(
             filas.Select(f => new RecordatorioPendienteDto(f.Id, f.Tipo, f.Titulo, f.Mensaje, f.FechaHoraProgramada)).ToList());
     }
@@ -44,12 +44,12 @@ public sealed class ObtenerRecordatoriosPendientesHandler(ILectura lectura, IRel
 
 public sealed record MarcarRecordatorioEntregadoComando(Guid Id) : IRequest<Result>;
 
-public sealed class MarcarRecordatorioEntregadoHandler(IFormioDbContext db, IReloj reloj)
+public sealed class MarcarRecordatorioEntregadoHandler(IFormioDbContext db, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<MarcarRecordatorioEntregadoComando, Result>
 {
     public async Task<Result> Handle(MarcarRecordatorioEntregadoComando request, CancellationToken cancellationToken)
     {
-        var recordatorio = await db.Recordatorios.FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken);
+        var recordatorio = await db.Recordatorios.FirstOrDefaultAsync(r => r.Id == request.Id && r.UsuarioId == usuario.Id, cancellationToken);
         if (recordatorio is null)
         {
             return Error.NoEncontrado(CodigosError.RecordatorioNoEncontrado, "No existe ese recordatorio.");
@@ -84,7 +84,47 @@ public sealed class VerificarRecordatorioHandler(ServicioRecordatorios recordato
         await recordatorios.VerificarAsync(request.Tipo, cancellationToken);
 }
 
-public sealed class ReprogramarRecordatoriosHandler(IFormioDbContext db, IProgramadorJobs programador, IReloj reloj)
+/// <summary>
+/// Paso del job de recordatorios (cada 5 min) para el usuario actual: crea los del día si faltan (y entonces recalcula
+/// las rachas, una vez por día) y verifica los pendientes cuya hora ya pasó. Idempotente.
+/// </summary>
+public sealed record ProcesarRecordatoriosUsuarioComando : IRequest<Result<int>>;
+
+public sealed class ProcesarRecordatoriosUsuarioHandler(
+    IFormioDbContext db, ServicioRecordatorios recordatorios, ServicioRacha racha, IReloj reloj, IUsuarioActual usuario)
+    : IRequestHandler<ProcesarRecordatoriosUsuarioComando, Result<int>>
+{
+    public async Task<Result<int>> Handle(ProcesarRecordatoriosUsuarioComando request, CancellationToken cancellationToken)
+    {
+        var hoy = reloj.Hoy;
+        if (!await db.Recordatorios.AnyAsync(r => r.UsuarioId == usuario.Id && r.Fecha == hoy, cancellationToken))
+        {
+            await recordatorios.GenerarDelDiaAsync(hoy, cancellationToken);
+            await racha.RecalcularAsync(cancellationToken);
+            await racha.RecalcularActividadAsync(cancellationToken);
+        }
+
+        var ahora = reloj.Ahora;
+        var vencidos = await db.Recordatorios.AsNoTracking()
+            .Where(r => r.UsuarioId == usuario.Id && r.Fecha == hoy && r.Estado == EstadoRecordatorio.Pendiente && r.FechaHoraProgramada <= ahora)
+            .OrderBy(r => r.FechaHoraProgramada)
+            .Select(r => r.Tipo)
+            .ToListAsync(cancellationToken);
+
+        var notificados = 0;
+        foreach (var tipo in vencidos)
+        {
+            if (await recordatorios.VerificarAsync(tipo, cancellationToken))
+            {
+                notificados++;
+            }
+        }
+
+        return notificados;
+    }
+}
+
+public sealed class ReprogramarRecordatoriosHandler(IFormioDbContext db, IReloj reloj)
     : INotificationHandler<PerfilActualizadoEvent>
 {
     public async Task Handle(PerfilActualizadoEvent notification, CancellationToken cancellationToken)
@@ -95,10 +135,8 @@ public sealed class ReprogramarRecordatoriosHandler(IFormioDbContext db, IProgra
             return;
         }
 
-        programador.ProgramarRecordatorios(perfil);
-
         var hoy = reloj.Hoy;
-        var deHoy = await db.Recordatorios.Where(r => r.Fecha == hoy).ToListAsync(cancellationToken);
+        var deHoy = await db.Recordatorios.Where(r => r.UsuarioId == perfil.UsuarioId && r.Fecha == hoy).ToListAsync(cancellationToken);
         foreach (var recordatorio in deHoy)
         {
             recordatorio.Reprogramar(ServicioRecordatorios.HoraDe(perfil, recordatorio.Tipo));

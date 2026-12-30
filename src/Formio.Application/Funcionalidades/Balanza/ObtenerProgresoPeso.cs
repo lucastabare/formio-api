@@ -25,7 +25,7 @@ public sealed record ProgresoPesoDto(
     decimal? RitmoSemanalKg,
     DateOnly? FechaEstimadaObjetivo);
 
-public sealed record ObtenerProgresoPesoConsulta(DateOnly? Desde, DateOnly? Hasta) : IRequest<Result<ProgresoPesoDto>>;
+public sealed record ObtenerProgresoPesoConsulta(DateOnly? Desde, DateOnly? Hasta) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<ProgresoPesoDto>>;
 
 public sealed class ObtenerProgresoPesoValidador : AbstractValidator<ObtenerProgresoPesoConsulta>
 {
@@ -38,7 +38,7 @@ public sealed class ObtenerProgresoPesoValidador : AbstractValidator<ObtenerProg
     }
 }
 
-public sealed class ObtenerProgresoPesoHandler(ILectura lectura, IReloj reloj)
+public sealed class ObtenerProgresoPesoHandler(ILectura lectura, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<ObtenerProgresoPesoConsulta, Result<ProgresoPesoDto>>
 {
     public const int DiasMaximos = 3660;
@@ -47,14 +47,14 @@ public sealed class ObtenerProgresoPesoHandler(ILectura lectura, IReloj reloj)
     private const string SqlPesajes = """
         SELECT `Id`, `FechaHora`, `PesoKg`, `Nota`
         FROM `Pesajes`
-        WHERE `Fecha` BETWEEN @Desde AND @Hasta
+        WHERE `UsuarioId` = @UsuarioId AND `Fecha` BETWEEN @Desde AND @Hasta
         ORDER BY `FechaHora`
         """;
 
     public async Task<Result<ProgresoPesoDto>> Handle(ObtenerProgresoPesoConsulta request, CancellationToken cancellationToken)
     {
         var hoy = reloj.Hoy;
-        var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, null, cancellationToken);
+        var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, new { UsuarioId = usuario.Id }, cancellationToken);
         var hasta = request.Hasta ?? hoy;
         var desde = request.Desde ?? perfil?.FechaPesoInicial ?? hasta.AddDays(-(DiasPorDefecto - 1));
         if (desde > hasta)
@@ -72,7 +72,7 @@ public sealed class ObtenerProgresoPesoHandler(ILectura lectura, IReloj reloj)
         var cargarDesde = (desde < inicioRitmo ? desde : inicioRitmo).AddDays(-(AnalizadorPesos.VentanaDias - 1));
         var cargarHasta = hasta > hoy ? hasta : hoy;
         var pesajes = await lectura.ListarAsync<PesajeFila>(
-            SqlPesajes, new { Desde = cargarDesde, Hasta = cargarHasta }, cancellationToken);
+            SqlPesajes, new { UsuarioId = usuario.Id, Desde = cargarDesde, Hasta = cargarHasta }, cancellationToken);
 
         var diarios = AnalizadorPesos.Diarios(pesajes.Select(p => (p.FechaHora, p.PesoKg)));
         var ritmo = AnalizadorPesos.RitmoSemanal(diarios, hoy);

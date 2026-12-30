@@ -263,4 +263,41 @@ public sealed class IntegracionSqliteTests
         (await e.Leer(db => db.AlimentosNoConsumidos.CountAsync())).Should().Be(2);
         (await e.Leer(db => db.MensajesCoach.CountAsync(m => m.ConversacionId == primera.ConversacionId))).Should().Be(4);
     }
+    [Fact]
+    public async Task Asignar_y_editar_un_plan_respeta_las_claves_foraneas()
+    {
+        await using var e = await NuevoConPropietario();
+        var profe = await e.CrearUsuario("profe@formio.test", RolUsuario.Profe);
+        var alumno = await e.CrearUsuario("alumno@formio.test", RolUsuario.Alumno, profe);
+        Guid ejercicio = Guid.Empty;
+        await e.Guardar(db =>
+        {
+            var nuevo = Ejercicio.CrearManual(OrigenEjercicio.Global, e.PropietarioId,
+                new DatosEjercicioManual("Press", "Pecho", [], "Máquina", null), e.Reloj.UtcAhora);
+            ejercicio = nuevo.Id;
+            db.Ejercicios.Add(nuevo);
+        });
+
+        EjercicioArbol Ej(int series) => new(null, ejercicio, series, 10, 12, null, null, 90, null);
+        e.Como(profe, RolUsuario.Profe);
+        var plantilla = (await e.Enviar(new Funcionalidades.Plantillas.CrearPlantillaComando("Base", null, ObjetivoPlantilla.General,
+            NivelPlantilla.Principiante, null, null,
+            [new SemanaArbol([new RutinaArbol(null, "A", "Uno", DiaSemana.Lunes, [Ej(3)]), new RutinaArbol(null, "B", "Dos", null, [Ej(3)])])])))
+            .Valor();
+        (await e.Enviar(new Funcionalidades.Asignacion.AsignarPlantillaComando(plantilla.Id, [alumno], e.Reloj.Hoy))).Valor()
+            .Should().ContainSingle();
+
+        e.Como(alumno, RolUsuario.Alumno);
+        (await e.Enviar(new IniciarEntrenamientoComando(null, "B"))).Valor();
+
+        e.Como(profe, RolUsuario.Profe);
+        var plan = (await e.Enviar(new Funcionalidades.Asignacion.ObtenerPlanAlumnoConsulta(alumno))).Valor();
+        var a = plan.Semanas[0].Rutinas[0];
+        var editado = (await e.Enviar(new Funcionalidades.Asignacion.ActualizarPlanAlumnoComando(alumno, null, null,
+            [new SemanaArbol([new RutinaArbol(a.Id, "A", "Uno", DiaSemana.Lunes, [Ej(5) with { Id = a.Ejercicios[0].Id }])])]))).Valor();
+        editado.Semanas[0].Rutinas.Should().ContainSingle(r => r.Id == a.Id);
+
+        (await e.Leer(db => db.RutinasPlan.CountAsync(r => r.Archivada))).Should().Be(1);
+        (await e.Enviar(new Funcionalidades.Plantillas.EliminarPlantillaComando(plantilla.Id))).EsFallido.Should().BeTrue();
+    }
 }

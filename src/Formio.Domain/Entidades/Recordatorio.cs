@@ -3,7 +3,7 @@ using Formio.Domain.Enums;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class Recordatorio : Entidad
+public sealed class Recordatorio : EntidadDeUsuario
 {
     private Recordatorio()
     {

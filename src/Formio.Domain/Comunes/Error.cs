@@ -22,6 +22,9 @@ public sealed record Error(string Codigo, string Mensaje, TipoError Tipo, IReadO
     public static Error NoDisponible(string codigo, string mensaje) =>
         new(codigo, mensaje, TipoError.NoDisponible, []);
 
+    public static Error DemasiadasSolicitudes(string codigo, string mensaje) =>
+        new(codigo, mensaje, TipoError.DemasiadasSolicitudes, []);
+
     public static Error Interno(string codigo, string mensaje) =>
         new(codigo, mensaje, TipoError.Interno, []);
 }

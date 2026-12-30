@@ -1,11 +1,14 @@
+using Formio.Api.Configuracion;
 using Formio.Api.Modelos;
 using Formio.Application.Funcionalidades.Entrenamientos;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Formio.Api.Controllers;
 
 [Route("api/entrenamientos")]
+[Authorize(Policy = Politicas.Alumno)]
 public sealed class EntrenamientosController(ISender mediador) : FormioBaseController(mediador)
 {
     [HttpPost]

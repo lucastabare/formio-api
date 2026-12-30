@@ -3,7 +3,7 @@ using Formio.Domain.Enums;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class Racha : Entidad
+public sealed class Racha : EntidadDeUsuario
 {
     private Racha()
     {

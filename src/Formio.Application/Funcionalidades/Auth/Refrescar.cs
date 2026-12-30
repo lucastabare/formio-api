@@ -48,10 +48,15 @@ public sealed class RefrescarHandler(
             return Error.NoAutorizado(CodigosError.RefreshInvalido, "La sesión venció. Iniciá sesión de nuevo.");
         }
 
-        var usuario = await db.Usuarios.FirstOrDefaultAsync(u => u.Id == actual.UsuarioId, cancellationToken);
+        var usuario = await db.Usuarios.Include(u => u.Roles).FirstOrDefaultAsync(u => u.Id == actual.UsuarioId, cancellationToken);
         if (usuario is null)
         {
             return Error.NoAutorizado(CodigosError.RefreshInvalido, "La sesión no es válida. Iniciá sesión de nuevo.");
+        }
+
+        if (!usuario.Activo)
+        {
+            return Error.NoAutorizado(CodigosError.UsuarioDesactivado, "Tu usuario está desactivado. Hablá con tu profe.");
         }
 
         var (tokens, registro) = EmisorTokens.Emitir(usuario, generador, ahora);

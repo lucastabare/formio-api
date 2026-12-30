@@ -4,7 +4,7 @@ using Formio.Domain.Eventos;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class Logro : Entidad
+public sealed class Logro : EntidadDeUsuario
 {
     private Logro()
     {

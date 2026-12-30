@@ -29,6 +29,16 @@ public interface IFormioDbContext
 
     DbSet<Ejercicio> Ejercicios { get; }
 
+    DbSet<Plantilla> Plantillas { get; }
+
+    DbSet<PlantillaSemana> PlantillaSemanas { get; }
+
+    DbSet<PlantillaRutina> PlantillaRutinas { get; }
+
+    DbSet<PlantillaEjercicio> PlantillaEjercicios { get; }
+
+    DbSet<NotaAlumno> NotasAlumno { get; }
+
     DbSet<PlanEntrenamiento> PlanesEntrenamiento { get; }
 
     DbSet<RutinaPlan> RutinasPlan { get; }
@@ -50,6 +60,8 @@ public interface IFormioDbContext
     DbSet<ConversacionCoach> ConversacionesCoach { get; }
 
     DbSet<MensajeCoach> MensajesCoach { get; }
+
+    Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade Database { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }

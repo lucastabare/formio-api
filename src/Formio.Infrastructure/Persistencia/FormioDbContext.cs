@@ -6,7 +6,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Formio.Infrastructure.Persistencia;
 
-public sealed class FormioDbContext(DbContextOptions<FormioDbContext> options, IPublisher publicador)
+public sealed class FormioDbContext(
+    DbContextOptions<FormioDbContext> options,
+    IPublisher publicador,
+    IUsuarioActual? usuarioActual = null)
     : DbContext(options), IFormioDbContext
 {
     public DbSet<Usuario> Usuarios => Set<Usuario>();
@@ -21,6 +24,12 @@ public sealed class FormioDbContext(DbContextOptions<FormioDbContext> options, I
     public DbSet<ComidaItem> ComidaItems => Set<ComidaItem>();
     public DbSet<ResumenDiario> ResumenesDiarios => Set<ResumenDiario>();
     public DbSet<Ejercicio> Ejercicios => Set<Ejercicio>();
+    public DbSet<Plantilla> Plantillas => Set<Plantilla>();
+    public DbSet<PlantillaSemana> PlantillaSemanas => Set<PlantillaSemana>();
+    public DbSet<PlantillaRutina> PlantillaRutinas => Set<PlantillaRutina>();
+    public DbSet<PlantillaEjercicio> PlantillaEjercicios => Set<PlantillaEjercicio>();
+
+    public DbSet<NotaAlumno> NotasAlumno => Set<NotaAlumno>();
     public DbSet<PlanEntrenamiento> PlanesEntrenamiento => Set<PlanEntrenamiento>();
     public DbSet<RutinaPlan> RutinasPlan => Set<RutinaPlan>();
     public DbSet<RutinaEjercicio> RutinaEjercicios => Set<RutinaEjercicio>();
@@ -35,6 +44,8 @@ public sealed class FormioDbContext(DbContextOptions<FormioDbContext> options, I
 
     public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
+        AsignarDuenio();
+
         var entidades = ChangeTracker.Entries<Entidad>()
             .Select(e => e.Entity)
             .Where(e => e.Eventos.Count > 0)
@@ -50,6 +61,26 @@ public sealed class FormioDbContext(DbContextOptions<FormioDbContext> options, I
         }
 
         return cambios;
+    }
+
+    /// <summary>Un agregado nuevo sin dueño pertenece al usuario actual (el que hace el request o el del job).</summary>
+    private void AsignarDuenio()
+    {
+        foreach (var entrada in ChangeTracker.Entries<EntidadDeUsuario>().Where(e => e.State == EntityState.Added))
+        {
+            if (entrada.Entity.UsuarioId != Guid.Empty)
+            {
+                continue;
+            }
+
+            if (usuarioActual is not { Autenticado: true })
+            {
+                throw new InvalidOperationException(
+                    $"No se puede guardar {entrada.Entity.GetType().Name} sin dueño: no hay un usuario actual en el scope.");
+            }
+
+            entrada.Entity.AsignarUsuario(usuarioActual.Id);
+        }
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>

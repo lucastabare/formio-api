@@ -20,25 +20,33 @@ public sealed record EjercicioPlanDto(
     int Series, int? RepsMin, int? RepsMax, int? DuracionSeg, int? DuracionMin, int DescansoSeg, string Indicacion,
     IReadOnlyList<string> Imagenes);
 
-public sealed record RutinaPlanDto(Guid Id, string Codigo, string Nombre, IReadOnlyList<EjercicioPlanDto> Ejercicios);
+/// <summary>Rutina del plan. <c>Semana</c> y <c>DiaSugerido</c> solo en planes asignados.</summary>
+public sealed record RutinaPlanDto(
+    Guid Id, string Codigo, string Nombre, IReadOnlyList<EjercicioPlanDto> Ejercicios, int? Semana = null, DiaSemana? DiaSugerido = null);
 
+/// <summary>
+/// Plan activo. En un plan asignado, <c>Rutinas</c> son las de la semana vigente (<c>SemanaActual</c>, que después
+/// de la última semana se queda en la última) y <c>Fase</c> es null.
+/// </summary>
 public sealed record PlanDto(
-    Guid Id, DateOnly FechaInicio, string Descripcion, int SemanaActual, FasePlan Fase,
-    IReadOnlyList<DiaSemana> DiasGym, DiaSemana? DiaCardio, int SemanaInicioCardio, IReadOnlyList<RutinaPlanDto> Rutinas);
+    Guid Id, DateOnly FechaInicio, string Descripcion, int SemanaActual, FasePlan? Fase,
+    IReadOnlyList<DiaSemana> DiasGym, DiaSemana? DiaCardio, int SemanaInicioCardio, IReadOnlyList<RutinaPlanDto> Rutinas,
+    OrigenPlan Origen = OrigenPlan.Generado, string? Nombre = null, int? CantidadSemanas = null, bool Terminado = false);
 
 internal static class MapeoPlan
 {
     public static async Task<PlanDto> ADtoAsync(
         PlanEntrenamiento plan, Domain.Entidades.Perfil perfil, DateOnly hoy, ServicioRutinaDelDia rutinas, CancellationToken ct)
     {
-        var semana = Math.Max(ProgresionPlan.Semana(plan.FechaInicio, hoy), 1);
+        var semana = Math.Max(plan.SemanaVigente(hoy), 1);
+        var visibles = plan.RutinasDeSemana(semana);
         var imagenes = await rutinas.ImagenesAsync(
-            plan.Rutinas.SelectMany(r => r.Ejercicios).Where(e => e.EjercicioId is not null).Select(e => e.EjercicioId!.Value), ct);
+            visibles.SelectMany(r => r.Ejercicios).Where(e => e.EjercicioId is not null).Select(e => e.EjercicioId!.Value), ct);
         return new PlanDto(
-            plan.Id, plan.FechaInicio, plan.Descripcion, semana, ProgresionPlan.Fase(semana),
+            plan.Id, plan.FechaInicio, plan.Descripcion, semana, plan.EsAsignado ? null : ProgresionPlan.Fase(semana),
             perfil.DiasGym.Select(d => d.ADiaSemana()).ToList(), perfil.DiaCardio?.ADiaSemana(),
             PlantillaPlanPrincipiante.SemanaInicioCardio,
-            plan.Rutinas.OrderBy(r => r.Orden).Select(r => new RutinaPlanDto(
+            visibles.Select(r => new RutinaPlanDto(
                 r.Id, r.Codigo, r.Nombre,
                 r.Ejercicios.OrderBy(e => e.Orden).Select(e =>
                 {
@@ -48,7 +56,8 @@ internal static class MapeoPlan
                         e.DuracionMinBase, e.EsCalentamiento, e.Notas,
                         p.Series, p.RepsMin, p.RepsMax, p.DuracionSeg, p.DuracionMin, p.DescansoSeg, p.Indicacion,
                         e.EjercicioId is { } id && imagenes.TryGetValue(id, out var urls) ? urls : []);
-                }).ToList())).ToList());
+                }).ToList(), r.Semana, r.DiaSugerido?.ADiaSemana())).ToList(),
+            plan.Origen, plan.NombreVisible, plan.CantidadSemanas, plan.EstaTerminado(hoy));
     }
 }
 
@@ -62,21 +71,27 @@ public sealed class GenerarPlanValidador : AbstractValidator<GenerarPlanComando>
             .WithMessage("La fecha de inicio tiene que estar dentro de los 60 días de hoy.");
 }
 
-public sealed class GenerarPlanHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+public sealed class GenerarPlanHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<GenerarPlanComando, Result<PlanDto>>
 {
     public const string FuentePlan = EquivalenciasCatalogoPlan.Fuente;
 
     public async Task<Result<PlanDto>> Handle(GenerarPlanComando request, CancellationToken cancellationToken)
     {
-        var perfil = await db.PerfilAsync(cancellationToken);
+        var perfil = await db.PerfilAsync(usuario.Id, cancellationToken);
         if (perfil is null)
         {
             return Error.NoEncontrado(CodigosError.PerfilNoEncontrado, "Todavía no hay perfil.");
         }
 
-        var activos = await db.PlanesEntrenamiento.Where(p => p.Activo).ToListAsync(cancellationToken);
-        activos.ForEach(p => p.Desactivar());
+        var activos = await db.PlanesEntrenamiento.Where(p => p.UsuarioId == usuario.Id && p.Activo).ToListAsync(cancellationToken);
+        if (activos.Exists(p => p.EsAsignado))
+        {
+            return Error.Conflicto(CodigosError.PlanAsignado,
+                "Tenés un plan asignado por tu profe: no se puede reemplazar por uno automático.");
+        }
+
+        activos.ForEach(p => p.Cerrar(reloj.Hoy));
 
         // Solo la tabla de equivalencias: si el catálogo todavía no está importado el puesto queda sin vincular y
         // POST /api/admin/plan/vincular-catalogo (o el final de la importación) lo vincula después.
@@ -108,13 +123,13 @@ internal static class CatalogoPlan
 
 public sealed record ObtenerPlanConsulta : IRequest<Result<PlanDto>>;
 
-public sealed class ObtenerPlanHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+public sealed class ObtenerPlanHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<ObtenerPlanConsulta, Result<PlanDto>>
 {
     public async Task<Result<PlanDto>> Handle(ObtenerPlanConsulta request, CancellationToken cancellationToken)
     {
-        var perfil = await db.PerfilAsync(cancellationToken);
-        var plan = await db.PlanActivoAsync(cancellationToken);
+        var perfil = await db.PerfilAsync(usuario.Id, cancellationToken);
+        var plan = await db.PlanActivoAsync(usuario.Id, cancellationToken);
         if (perfil is null || plan is null)
         {
             return Error.NoEncontrado(CodigosError.PlanNoEncontrado, "Todavía no hay un plan. Generalo con POST /api/plan/generar.");

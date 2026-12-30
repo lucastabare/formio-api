@@ -3,7 +3,7 @@ using Formio.Domain.Enums;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class ConversacionCoach : Entidad
+public sealed class ConversacionCoach : EntidadDeUsuario
 {
     public const int LargoTitulo = 60;
 

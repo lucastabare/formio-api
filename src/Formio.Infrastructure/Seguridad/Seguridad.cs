@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Formio.Application.Comunes.Interfaces;
 using Formio.Domain.Entidades;
+using Formio.Domain.Enums;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Formio.Infrastructure.Seguridad;
@@ -42,6 +43,19 @@ public sealed class OpcionesJwt
     public SymmetricSecurityKey Clave() => new(Encoding.UTF8.GetBytes(Secreto));
 }
 
+public static class ClaimsFormio
+{
+    public const string Rol = "rol";
+    public const string DebeCambiarPassword = "dcp";
+
+    public static string NombreRol(RolUsuario rol) => rol switch
+    {
+        RolUsuario.Admin => "admin",
+        RolUsuario.Profe => "profe",
+        _ => "alumno"
+    };
+}
+
 public sealed class GeneradorTokensJwt(OpcionesJwt opciones, IReloj reloj) : IGeneradorTokens
 {
     public TimeSpan VigenciaRefresh => TimeSpan.FromDays(opciones.DiasRefresh);
@@ -56,7 +70,9 @@ public sealed class GeneradorTokensJwt(OpcionesJwt opciones, IReloj reloj) : IGe
             [
                 new Claim(JwtRegisteredClaimNames.Sub, usuario.Id.ToString()),
                 new Claim(JwtRegisteredClaimNames.Email, usuario.Email),
-                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
+                new Claim(ClaimsFormio.DebeCambiarPassword, usuario.DebeCambiarPassword ? "true" : "false"),
+                .. usuario.Roles.Select(r => r.Rol).Distinct().Order().Select(r => new Claim(ClaimsFormio.Rol, ClaimsFormio.NombreRol(r)))
             ],
             ahora,
             expira,

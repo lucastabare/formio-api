@@ -17,7 +17,7 @@ public sealed class EstimarComidaValidador : AbstractValidator<EstimarComidaComa
     public EstimarComidaValidador() => RuleFor(x => x.Texto).NotEmpty().MaximumLength(1000);
 }
 
-public sealed class EstimarComidaHandler(IFormioDbContext db, IClienteIa ia, ILogger<EstimarComidaHandler> logger)
+public sealed class EstimarComidaHandler(IFormioDbContext db, IClienteIa ia, ILogger<EstimarComidaHandler> logger, IUsuarioActual usuario)
     : IRequestHandler<EstimarComidaComando, Result<EstimacionDto>>
 {
     public const string OrigenIa = "ia";
@@ -29,7 +29,7 @@ public sealed class EstimarComidaHandler(IFormioDbContext db, IClienteIa ia, ILo
 
         if (ia.EstaConfigurado)
         {
-            var noConsumidos = await db.AlimentosNoConsumidos.AsNoTracking().OrderBy(a => a.Orden).ToListAsync(cancellationToken);
+            var noConsumidos = await db.AlimentosNoConsumidos.AsNoTracking().Where(a => a.UsuarioId == usuario.Id).OrderBy(a => a.Orden).ToListAsync(cancellationToken);
             var resultado = await ia.EstimarComidaAsync(
                 request.Texto,
                 noConsumidos.Select(a => new AlimentoNoConsumidoIa(a.Nombre, a.Excepciones)).ToList(),

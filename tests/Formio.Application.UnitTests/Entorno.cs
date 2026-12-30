@@ -1,4 +1,5 @@
 using Formio.Application;
+using Formio.Application.Comunes;
 using Formio.Application.Comunes.Interfaces;
 using Formio.Domain.Comunes;
 using Formio.Domain.Entidades;
@@ -98,13 +99,13 @@ public sealed class Entorno : IAsyncDisposable
 
         servicios.AddScoped<IFormioDbContext>(sp => sp.GetRequiredService<FormioDbContext>());
         servicios.AddSingleton<IReloj>(Reloj);
-        servicios.AddSingleton(Programador);
         servicios.AddSingleton(Ia);
         servicios.AddSingleton(Lectura);
         servicios.AddSingleton(Almacen);
         servicios.AddSingleton(Espera);
         servicios.AddSingleton(Importaciones);
         servicios.AddSingleton(Catalogo);
+        servicios.AddSingleton<IProcesadorImagenes>(new Infrastructure.Almacenamiento.ProcesadorImagenes());
         servicios.AddSingleton<IHasherPassword>(new HasherRapido());
         servicios.AddSingleton(new OpcionesJwt { Secreto = new string('k', 48) });
         servicios.AddSingleton<IGeneradorTokens, GeneradorTokensJwt>();
@@ -120,8 +121,6 @@ public sealed class Entorno : IAsyncDisposable
 
     public RelojFijo Reloj { get; } = new(Lunes);
 
-    public IProgramadorJobs Programador { get; } = Substitute.For<IProgramadorJobs>();
-
     public IClienteIa Ia { get; } = Substitute.For<IClienteIa>();
 
     public ILectura Lectura { get; } = Substitute.For<ILectura>();
@@ -134,21 +133,56 @@ public sealed class Entorno : IAsyncDisposable
 
     public IExerciseMediaProvider Catalogo { get; } = Substitute.For<IExerciseMediaProvider>();
 
+    /// <summary>Usuario en nombre de quien corren los requests (lo fija <see cref="ConPropietario"/> o <see cref="Como"/>).</summary>
+    public Guid? UsuarioActualId { get; private set; }
+
+    public IReadOnlyList<RolUsuario> RolesActuales { get; private set; } = [];
+
+    /// <summary>Id del dueño creado por <see cref="ConPropietario"/>.</summary>
+    public Guid PropietarioId { get; private set; }
+
+    public Entorno Como(Guid usuarioId, params RolUsuario[] roles)
+    {
+        UsuarioActualId = usuarioId;
+        RolesActuales = roles;
+        return this;
+    }
+
+    public Entorno ComoPropietario() => Como(PropietarioId, RolUsuario.Admin, RolUsuario.Alumno);
+
+    public Entorno SinUsuario()
+    {
+        UsuarioActualId = null;
+        RolesActuales = [];
+        return this;
+    }
+
+    private AsyncServiceScope Alcance()
+    {
+        var alcance = proveedor.CreateAsyncScope();
+        if (UsuarioActualId is { } id)
+        {
+            alcance.ServiceProvider.GetRequiredService<ContextoUsuario>().Establecer(id, RolesActuales);
+        }
+
+        return alcance;
+    }
+
     public async Task<TRespuesta> Enviar<TRespuesta>(IRequest<TRespuesta> solicitud)
     {
-        await using var alcance = proveedor.CreateAsyncScope();
+        await using var alcance = Alcance();
         return await alcance.ServiceProvider.GetRequiredService<ISender>().Send(solicitud);
     }
 
     public async Task<T> Leer<T>(Func<FormioDbContext, Task<T>> consulta)
     {
-        await using var alcance = proveedor.CreateAsyncScope();
+        await using var alcance = Alcance();
         return await consulta(alcance.ServiceProvider.GetRequiredService<FormioDbContext>());
     }
 
     public async Task Guardar(Action<FormioDbContext> cambios)
     {
-        await using var alcance = proveedor.CreateAsyncScope();
+        await using var alcance = Alcance();
         var db = alcance.ServiceProvider.GetRequiredService<FormioDbContext>();
         cambios(db);
         await db.SaveChangesAsync();
@@ -156,11 +190,40 @@ public sealed class Entorno : IAsyncDisposable
 
     public async Task Ejecutar(Func<IServiceProvider, Task> accion)
     {
-        await using var alcance = proveedor.CreateAsyncScope();
+        await using var alcance = Alcance();
         await accion(alcance.ServiceProvider);
     }
 
-    public Task<Perfil> Perfil() => Leer(db => db.Perfiles.SingleAsync());
+    public IServiceProvider Servicios => proveedor;
+
+    public Task<Perfil> Perfil()
+    {
+        var id = UsuarioActualId ?? PropietarioId;
+        return Leer(db => db.Perfiles.SingleAsync(p => p.UsuarioId == id));
+    }
+
+    /// <summary>Crea un usuario con contraseña ya definida (sin temporal) y, si es alumno, su perfil por defecto.</summary>
+    public async Task<Guid> CrearUsuario(string email, RolUsuario rol, Guid? profeId = null, string password = Password, bool debeCambiar = false)
+    {
+        var usuario = Usuario.Alta("Nombre " + email.Split('@')[0], "Apellido", email, null, HasherRapido.Prefijo + password, rol, profeId,
+            null, Reloj.UtcAhora.AddMinutes(1));
+        if (!debeCambiar)
+        {
+            usuario.ActualizarPassword(HasherRapido.Prefijo + password);
+        }
+
+        var anterior = (UsuarioActualId, RolesActuales);
+        SinUsuario();
+        await Guardar(db => db.Usuarios.Add(usuario));
+        if (rol == RolUsuario.Alumno)
+        {
+            await Guardar(db => db.Perfiles.Add(Domain.Entidades.Perfil.Crear(usuario.Id)));
+        }
+
+        UsuarioActualId = anterior.UsuarioActualId;
+        RolesActuales = anterior.RolesActuales;
+        return usuario.Id;
+    }
 
     /// <summary>Crea el usuario dueño y un perfil completo: hombre, 38 años, 178 cm, objetivo 85 kg, gym lunes/miércoles/viernes 19:00.</summary>
     public async Task<Entorno> ConPropietario()
@@ -168,6 +231,9 @@ public sealed class Entorno : IAsyncDisposable
         await Guardar(db =>
         {
             var usuario = Usuario.Crear(Email, HasherRapido.Prefijo + Password, Reloj.UtcAhora);
+            usuario.AgregarRol(RolUsuario.Admin);
+            usuario.AgregarRol(RolUsuario.Alumno);
+            PropietarioId = usuario.Id;
             var perfil = Domain.Entidades.Perfil.Crear(usuario.Id);
             perfil.Actualizar(new DatosPerfil(38, Sexo.Masculino, 178, NivelActividad.Ligero, 85, 0.5m,
                 [DayOfWeek.Monday, DayOfWeek.Wednesday, DayOfWeek.Friday], new TimeOnly(19, 0), DayOfWeek.Saturday, new TimeOnly(10, 0)));
@@ -175,7 +241,7 @@ public sealed class Entorno : IAsyncDisposable
             db.Usuarios.Add(usuario);
             db.Perfiles.Add(perfil);
         });
-        return this;
+        return ComoPropietario();
     }
 
     public async ValueTask DisposeAsync()

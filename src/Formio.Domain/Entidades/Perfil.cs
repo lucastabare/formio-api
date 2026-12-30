@@ -20,7 +20,7 @@ public sealed record DatosPerfil(
     IReadOnlyCollection<DayOfWeek>? DiasDaily = null,
     bool? TieneCinta = null);
 
-public sealed class Perfil : Entidad
+public sealed class Perfil : EntidadDeUsuario
 {
     public static readonly TimeOnly HoraLimitePesoDefault = new(10, 0);
     public static readonly TimeOnly HoraGymDefault = new(19, 0);
@@ -30,8 +30,6 @@ public sealed class Perfil : Entidad
     private Perfil()
     {
     }
-
-    public Guid UsuarioId { get; private set; }
 
     public int? Edad { get; private set; }
 
@@ -104,7 +102,12 @@ public sealed class Perfil : Entidad
 
     public bool EstaCompleto => Edad is not null && Sexo is not null && AlturaCm is not null;
 
-    public static Perfil Crear(Guid usuarioId) => new() { UsuarioId = usuarioId };
+    public static Perfil Crear(Guid usuarioId)
+    {
+        var perfil = new Perfil();
+        perfil.AsignarUsuario(usuarioId);
+        return perfil;
+    }
 
     public void Actualizar(DatosPerfil datos)
     {

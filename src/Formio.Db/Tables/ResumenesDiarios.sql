@@ -28,3 +28,35 @@ SET @sentencia = IF(@falta, 'ALTER TABLE `ResumenesDiarios` ADD COLUMN `KcalQuem
 PREPARE alterar FROM @sentencia;
 EXECUTE alterar;
 DEALLOCATE PREPARE alterar;
+
+-- Multiusuario: dueño de cada fila. Las filas anteriores quedan del usuario más antiguo (el dueño).
+
+SET @aplicar = (SELECT COUNT(*) = 0 FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ResumenesDiarios' AND COLUMN_NAME = 'UsuarioId');
+SET @sentencia = IF(@aplicar, 'ALTER TABLE `ResumenesDiarios` ADD COLUMN `UsuarioId` CHAR(36) COLLATE utf8mb4_bin NULL FIRST', 'DO 0');
+PREPARE alterar FROM @sentencia;
+EXECUTE alterar;
+DEALLOCATE PREPARE alterar;
+
+UPDATE `ResumenesDiarios` SET `UsuarioId` = (SELECT `Id` FROM `Usuarios` ORDER BY `FechaCreacion` LIMIT 1) WHERE `UsuarioId` IS NULL;
+
+SET @aplicar = (SELECT COUNT(*) > 0 FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ResumenesDiarios' AND COLUMN_NAME = 'UsuarioId' AND IS_NULLABLE = 'YES');
+SET @sentencia = IF(@aplicar, 'ALTER TABLE `ResumenesDiarios` MODIFY `UsuarioId` CHAR(36) COLLATE utf8mb4_bin NOT NULL', 'DO 0');
+PREPARE alterar FROM @sentencia;
+EXECUTE alterar;
+DEALLOCATE PREPARE alterar;
+
+SET @aplicar = (SELECT COUNT(*) = 1 FROM information_schema.KEY_COLUMN_USAGE
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ResumenesDiarios' AND CONSTRAINT_NAME = 'PRIMARY');
+SET @sentencia = IF(@aplicar, 'ALTER TABLE `ResumenesDiarios` DROP PRIMARY KEY, ADD PRIMARY KEY (`UsuarioId`, `Fecha`)', 'DO 0');
+PREPARE alterar FROM @sentencia;
+EXECUTE alterar;
+DEALLOCATE PREPARE alterar;
+
+SET @aplicar = (SELECT COUNT(*) = 0 FROM information_schema.TABLE_CONSTRAINTS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ResumenesDiarios' AND CONSTRAINT_NAME = 'FK_ResumenesDiarios_Usuarios');
+SET @sentencia = IF(@aplicar, 'ALTER TABLE `ResumenesDiarios` ADD CONSTRAINT `FK_ResumenesDiarios_Usuarios` FOREIGN KEY (`UsuarioId`) REFERENCES `Usuarios` (`Id`) ON DELETE CASCADE', 'DO 0');
+PREPARE alterar FROM @sentencia;
+EXECUTE alterar;
+DEALLOCATE PREPARE alterar;

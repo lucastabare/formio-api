@@ -1,4 +1,5 @@
 using Formio.Application.Comunes.Interfaces;
+using Formio.Application.Funcionalidades.Coach;
 using Formio.Infrastructure.Almacenamiento;
 using Formio.Infrastructure.Arranque;
 using Formio.Infrastructure.Configuracion;
@@ -12,6 +13,7 @@ using Hangfire.Storage.MySql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Minio;
 using MySqlConnector;
 
@@ -41,6 +43,15 @@ public static class DependencyInjection
         services.AddSingleton(jwt);
         services.AddSingleton<IHasherPassword, HasherBcrypt>();
         services.AddSingleton<IGeneradorTokens, GeneradorTokensJwt>();
+
+        var coach = configuracion.GetSection(OpcionesCoach.Seccion).Get<OpcionesCoach>() ?? new OpcionesCoach();
+        if (int.TryParse(configuracion[OpcionesCoach.Variable], out var limite) && limite > 0)
+        {
+            coach.LimiteDiario = limite;
+        }
+
+        services.RemoveAll<OpcionesCoach>();
+        services.AddSingleton(coach);
 
         var ia = configuracion.GetSection("Ia").Get<OpcionesIa>() ?? new OpcionesIa();
         ia.Url = Secretos.Leer(configuracion, Secretos.IaUrl);
@@ -98,9 +109,9 @@ public static class DependencyInjection
             o.WorkerCount = 2;
         });
         services.AddScoped<JobsFormio>();
-        services.AddScoped<IProgramadorJobs, ProgramadorJobsHangfire>();
         services.AddScoped<IImportacionesEjercicios, ImportacionesHangfire>();
         services.AddSingleton<IEspera, Espera>();
+        services.AddSingleton<IProcesadorImagenes, ProcesadorImagenes>();
 
         services.AddHostedService<SembradorPropietario>();
         return services;

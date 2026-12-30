@@ -2,7 +2,7 @@ using Formio.Domain.Comunes;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class AlimentoNoConsumido : Entidad
+public sealed class AlimentoNoConsumido : EntidadDeUsuario
 {
     private AlimentoNoConsumido()
     {

@@ -4,7 +4,7 @@ using Formio.Domain.Eventos;
 
 namespace Formio.Domain.Entidades;
 
-public sealed class SesionEntrenamiento : Entidad
+public sealed class SesionEntrenamiento : EntidadDeUsuario
 {
     private readonly List<SerieEntrenamiento> _series = [];
 

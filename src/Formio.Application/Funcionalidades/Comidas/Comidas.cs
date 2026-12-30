@@ -73,8 +73,8 @@ internal static class ItemsComida
         c.Id, c.Fecha, c.Tipo, c.Hora, c.Nota, c.KcalTotal, c.ProteinaG, c.CarbohidratosG, c.GrasaG,
         c.Items.Select(i => new ItemDto(i.Id, i.AlimentoId, i.Descripcion, i.Gramos, i.Kcal, i.ProteinaG, i.CarbohidratosG, i.GrasaG, i.Origen)).ToList());
 
-    public static Task<Comida?> CargarAsync(IFormioDbContext db, Guid id, CancellationToken ct) =>
-        db.Comidas.Include(c => c.Items).FirstOrDefaultAsync(c => c.Id == id, ct);
+    public static Task<Comida?> CargarAsync(IFormioDbContext db, Guid usuarioId, Guid id, CancellationToken ct) =>
+        db.Comidas.Include(c => c.Items).FirstOrDefaultAsync(c => c.Id == id && c.UsuarioId == usuarioId, ct);
 }
 
 public sealed record CrearComidaComando(DateOnly? Fecha, TipoComida Tipo, TimeOnly? Hora, string? Nota, IReadOnlyList<ItemInput> Items)
@@ -116,11 +116,11 @@ public sealed class AgregarItemValidador : AbstractValidator<AgregarItemComando>
     public AgregarItemValidador() => RuleFor(x => x.Item).NotNull().SetValidator(new ItemInputValidador());
 }
 
-public sealed class AgregarItemHandler(IFormioDbContext db) : IRequestHandler<AgregarItemComando, Result<ComidaDto>>
+public sealed class AgregarItemHandler(IFormioDbContext db, IUsuarioActual usuario) : IRequestHandler<AgregarItemComando, Result<ComidaDto>>
 {
     public async Task<Result<ComidaDto>> Handle(AgregarItemComando request, CancellationToken cancellationToken)
     {
-        var comida = await ItemsComida.CargarAsync(db, request.ComidaId, cancellationToken);
+        var comida = await ItemsComida.CargarAsync(db, usuario.Id, request.ComidaId, cancellationToken);
         if (comida is null)
         {
             return Error.NoEncontrado(CodigosError.ComidaNoEncontrada, "No existe esa comida.");
@@ -140,11 +140,11 @@ public sealed class AgregarItemHandler(IFormioDbContext db) : IRequestHandler<Ag
 
 public sealed record QuitarItemComando(Guid ComidaId, Guid ItemId) : IRequest<Result<ComidaDto>>;
 
-public sealed class QuitarItemHandler(IFormioDbContext db) : IRequestHandler<QuitarItemComando, Result<ComidaDto>>
+public sealed class QuitarItemHandler(IFormioDbContext db, IUsuarioActual usuario) : IRequestHandler<QuitarItemComando, Result<ComidaDto>>
 {
     public async Task<Result<ComidaDto>> Handle(QuitarItemComando request, CancellationToken cancellationToken)
     {
-        var comida = await ItemsComida.CargarAsync(db, request.ComidaId, cancellationToken);
+        var comida = await ItemsComida.CargarAsync(db, usuario.Id, request.ComidaId, cancellationToken);
         if (comida is null)
         {
             return Error.NoEncontrado(CodigosError.ComidaNoEncontrada, "No existe esa comida.");
@@ -164,11 +164,11 @@ public sealed class QuitarItemHandler(IFormioDbContext db) : IRequestHandler<Qui
 
 public sealed record EliminarComidaComando(Guid Id) : IRequest<Result>;
 
-public sealed class EliminarComidaHandler(IFormioDbContext db) : IRequestHandler<EliminarComidaComando, Result>
+public sealed class EliminarComidaHandler(IFormioDbContext db, IUsuarioActual usuario) : IRequestHandler<EliminarComidaComando, Result>
 {
     public async Task<Result> Handle(EliminarComidaComando request, CancellationToken cancellationToken)
     {
-        var comida = await ItemsComida.CargarAsync(db, request.Id, cancellationToken);
+        var comida = await ItemsComida.CargarAsync(db, usuario.Id, request.Id, cancellationToken);
         if (comida is null)
         {
             return Error.NoEncontrado(CodigosError.ComidaNoEncontrada, "No existe esa comida.");
@@ -182,7 +182,7 @@ public sealed class EliminarComidaHandler(IFormioDbContext db) : IRequestHandler
     }
 }
 
-public sealed class RecalcularResumenDiarioHandler(IFormioDbContext db, IReloj reloj)
+public sealed class RecalcularResumenDiarioHandler(IFormioDbContext db, IReloj reloj, IUsuarioActual usuario)
     : INotificationHandler<ComidaRegistradaEvent>, INotificationHandler<ComidaModificadaEvent>
 {
     public Task Handle(ComidaRegistradaEvent notification, CancellationToken cancellationToken) => RecalcularAsync(notification.Fecha, cancellationToken);
@@ -192,17 +192,17 @@ public sealed class RecalcularResumenDiarioHandler(IFormioDbContext db, IReloj r
     private async Task RecalcularAsync(DateOnly fecha, CancellationToken ct)
     {
         var comidas = await db.Comidas.AsNoTracking()
-            .Where(c => c.Fecha == fecha)
+            .Where(c => c.UsuarioId == usuario.Id && c.Fecha == fecha)
             .Select(c => new { c.KcalTotal, c.ProteinaG, c.CarbohidratosG, c.GrasaG })
             .ToListAsync(ct);
 
         var total = comidas.Aggregate(Nutrientes.Cero, (a, c) => a + new Nutrientes(c.KcalTotal, c.ProteinaG, c.CarbohidratosG, c.GrasaG));
-        var perfil = await db.PerfilAsync(ct);
+        var perfil = await db.PerfilAsync(usuario.Id, ct);
 
-        var resumen = await db.ResumenesDiarios.FirstOrDefaultAsync(r => r.Fecha == fecha, ct);
+        var resumen = await db.ResumenesDiarios.FirstOrDefaultAsync(r => r.UsuarioId == usuario.Id && r.Fecha == fecha, ct);
         if (resumen is null)
         {
-            resumen = ResumenDiario.Crear(fecha);
+            resumen = ResumenDiario.Crear(usuario.Id, fecha);
             db.ResumenesDiarios.Add(resumen);
         }
 

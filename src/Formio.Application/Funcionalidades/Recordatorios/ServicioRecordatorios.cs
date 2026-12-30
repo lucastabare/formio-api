@@ -8,7 +8,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Formio.Application.Funcionalidades.Recordatorios;
 
-public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, ServicioRutinaDelDia rutinas, ServicioCinta cinta)
+public sealed class ServicioRecordatorios(
+    IFormioDbContext db, IReloj reloj, ServicioRutinaDelDia rutinas, ServicioCinta cinta, IUsuarioActual usuario)
 {
     public const int HorasDespuesDelGym = 2;
     public const int MinutosAntesDeLaDaily = 5;
@@ -35,27 +36,28 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
 
     public async Task<Recordatorio> ObtenerOCrearAsync(DateOnly fecha, TipoRecordatorio tipo, Domain.Entidades.Perfil perfil, CancellationToken ct)
     {
-        var existente = db.Recordatorios.Local.FirstOrDefault(r => r.Fecha == fecha && r.Tipo == tipo)
-            ?? await db.Recordatorios.FirstOrDefaultAsync(r => r.Fecha == fecha && r.Tipo == tipo, ct);
+        var existente = db.Recordatorios.Local.FirstOrDefault(r => r.UsuarioId == perfil.UsuarioId && r.Fecha == fecha && r.Tipo == tipo)
+            ?? await db.Recordatorios.FirstOrDefaultAsync(r => r.UsuarioId == perfil.UsuarioId && r.Fecha == fecha && r.Tipo == tipo, ct);
         if (existente is not null)
         {
             return existente;
         }
 
         var nuevo = Recordatorio.Crear(fecha, tipo, HoraDe(perfil, tipo));
+        nuevo.AsignarUsuario(perfil.UsuarioId);
         db.Recordatorios.Add(nuevo);
         return nuevo;
     }
 
     public async Task CumplirAsync(DateOnly fecha, TipoRecordatorio tipo, CancellationToken ct)
     {
-        var perfil = await db.PerfilAsync(ct);
+        var perfil = await db.PerfilAsync(usuario.Id, ct);
         if (perfil is null)
         {
             return;
         }
 
-        var existente = await db.Recordatorios.FirstOrDefaultAsync(r => r.Fecha == fecha && r.Tipo == tipo, ct);
+        var existente = await db.Recordatorios.FirstOrDefaultAsync(r => r.UsuarioId == usuario.Id && r.Fecha == fecha && r.Tipo == tipo, ct);
         if (existente is null && fecha != reloj.Hoy)
         {
             return;
@@ -68,7 +70,7 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
 
     public async Task GenerarDelDiaAsync(DateOnly fecha, CancellationToken ct)
     {
-        var perfil = await db.PerfilAsync(ct);
+        var perfil = await db.PerfilAsync(usuario.Id, ct);
         if (perfil is null)
         {
             return;
@@ -92,7 +94,7 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
 
     public async Task<bool> VerificarAsync(TipoRecordatorio tipo, CancellationToken ct)
     {
-        var perfil = await db.PerfilAsync(ct);
+        var perfil = await db.PerfilAsync(usuario.Id, ct);
         if (perfil is null)
         {
             return false;
@@ -133,6 +135,7 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
         }
 
         var notificacion = Notificacion.Crear(TipoNotificacion.Recordatorio, titulo, mensaje, reloj.Ahora, recordatorio.Id);
+        notificacion.AsignarUsuario(recordatorio.UsuarioId);
         db.Notificaciones.Add(notificacion);
         recordatorio.MarcarNotificado(notificacion.Id, reloj.Ahora);
         await db.SaveChangesAsync(ct);
@@ -141,13 +144,13 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
 
     private async Task<(bool, string, string)> VerificarPesoAsync(DateOnly hoy, CancellationToken ct)
     {
-        var hayPeso = await db.Pesajes.AnyAsync(p => p.Fecha == hoy, ct);
+        var hayPeso = await db.Pesajes.AnyAsync(p => p.UsuarioId == usuario.Id && p.Fecha == hoy, ct);
         return (hayPeso, "No cargaste el peso de hoy", "Pesate y cargalo para mantener la tendencia al día.");
     }
 
     private async Task<(bool, string, string)> VerificarGymAsync(DateOnly hoy, CancellationToken ct)
     {
-        var completo = await db.SesionesEntrenamiento.AnyAsync(s => s.Fecha == hoy && s.Estado == EstadoSesion.Completada, ct);
+        var completo = await db.SesionesEntrenamiento.AnyAsync(s => s.UsuarioId == usuario.Id && s.Fecha == hoy && s.Estado == EstadoSesion.Completada, ct);
         var dia = await rutinas.ResolverAsync(hoy, ct);
         var detalle = dia.Rutina is null ? string.Empty : $"Rutina {dia.Rutina.Codigo}: {dia.Rutina.Nombre}. ";
         return (completo, "Hoy tocaba gym", $"{detalle}Si ya entrenaste, finalizá la sesión en la app.");
@@ -155,21 +158,21 @@ public sealed class ServicioRecordatorios(IFormioDbContext db, IReloj reloj, Ser
 
     private async Task<(bool, string, string)> AvisoCintaAsync(DateOnly hoy, CancellationToken ct)
     {
-        var hecha = await db.SesionesCinta.AnyAsync(s => s.Fecha == hoy, ct);
+        var hecha = await db.SesionesCinta.AnyAsync(s => s.UsuarioId == usuario.Id && s.Fecha == hoy, ct);
         var estado = await cinta.EstadoAsync(hoy, ct);
         return (hecha, "En 5 min arranca la daily: subite a la cinta", $"Objetivo de hoy: {ServicioCinta.Describir(estado.Objetivo)}.");
     }
 
     private async Task<(bool, string, string)> SeguimientoCintaAsync(DateOnly hoy, CancellationToken ct)
     {
-        var hecha = await db.SesionesCinta.AnyAsync(s => s.Fecha == hoy, ct);
+        var hecha = await db.SesionesCinta.AnyAsync(s => s.UsuarioId == usuario.Id && s.Fecha == hoy, ct);
         return (hecha, "¿Caminaste en la daily?",
             "Todavía no registraste la cinta de hoy. Si caminaste, cargala; si no, no pasa nada: mañana seguimos.");
     }
 
     private async Task<(bool, string, string)> VerificarComidasAsync(DateOnly hoy, CancellationToken ct)
     {
-        var cantidad = await db.Comidas.CountAsync(c => c.Fecha == hoy, ct);
+        var cantidad = await db.Comidas.CountAsync(c => c.UsuarioId == usuario.Id && c.Fecha == hoy, ct);
         var detalle = cantidad switch
         {
             0 => "Hoy no cargaste ninguna comida.",

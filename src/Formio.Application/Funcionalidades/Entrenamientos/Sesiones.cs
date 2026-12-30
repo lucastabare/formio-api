@@ -44,8 +44,8 @@ internal static class MapeoSesion
             rutina);
     }
 
-    public static Task<SesionEntrenamiento?> CargarAsync(IFormioDbContext db, Guid id, CancellationToken ct) =>
-        db.SesionesEntrenamiento.Include(s => s.Series).FirstOrDefaultAsync(s => s.Id == id, ct);
+    public static Task<SesionEntrenamiento?> CargarAsync(IFormioDbContext db, Guid usuarioId, Guid id, CancellationToken ct) =>
+        db.SesionesEntrenamiento.Include(s => s.Series).FirstOrDefaultAsync(s => s.Id == id && s.UsuarioId == usuarioId, ct);
 }
 
 public sealed record IniciarEntrenamientoComando(DateOnly? Fecha, string? CodigoRutina) : IRequest<Result<SesionDto>>;
@@ -59,19 +59,19 @@ public sealed class IniciarEntrenamientoValidador : AbstractValidator<IniciarEnt
     }
 }
 
-public sealed class IniciarEntrenamientoHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+public sealed class IniciarEntrenamientoHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<IniciarEntrenamientoComando, Result<SesionDto>>
 {
     public async Task<Result<SesionDto>> Handle(IniciarEntrenamientoComando request, CancellationToken cancellationToken)
     {
         var enCurso = await db.SesionesEntrenamiento.AsNoTracking()
-            .Where(s => s.Estado == EstadoSesion.EnCurso).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(cancellationToken);
+            .Where(s => s.UsuarioId == usuario.Id && s.Estado == EstadoSesion.EnCurso).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(cancellationToken);
         if (enCurso is not null)
         {
             return Error.Conflicto(CodigosError.SesionEnCurso, $"Ya hay una sesión en curso ({enCurso}). Finalizala primero.");
         }
 
-        var plan = await Comunes.ExtensionesContexto.PlanActivoAsync(db, cancellationToken);
+        var plan = await Comunes.ExtensionesContexto.PlanActivoAsync(db, usuario.Id, cancellationToken);
         if (plan is null)
         {
             return Error.NoEncontrado(CodigosError.PlanNoEncontrado, "Todavía no hay un plan. Generalo con POST /api/plan/generar.");
@@ -79,15 +79,14 @@ public sealed class IniciarEntrenamientoHandler(IFormioDbContext db, ServicioRut
 
         var fecha = request.Fecha ?? reloj.Hoy;
         var dia = await rutinas.DiaAsync(fecha, cancellationToken);
-        var codigo = string.IsNullOrWhiteSpace(request.CodigoRutina) ? dia?.CodigoRutina : request.CodigoRutina.Trim();
-        var rutina = codigo is null ? null : plan.Rutina(codigo);
+        var rutina = string.IsNullOrWhiteSpace(request.CodigoRutina) ? dia?.Rutina : plan.Rutina(request.CodigoRutina.Trim(), fecha);
         if (rutina is null)
         {
             return Error.Conflicto(CodigosError.SinRutinaHoy,
                 "Hoy es día de descanso. Si querés entrenar igual, indicá codigoRutina (A, B o Cardio).");
         }
 
-        var semana = Math.Max(Domain.Gimnasio.ProgresionPlan.Semana(plan.FechaInicio, fecha), 1);
+        var semana = Math.Max(plan.SemanaVigente(fecha), 1);
         var sesion = SesionEntrenamiento.Iniciar(fecha, rutina, semana, reloj.Ahora);
         db.SesionesEntrenamiento.Add(sesion);
         await db.SaveChangesAsync(cancellationToken);
@@ -111,12 +110,12 @@ public sealed class RegistrarSerieValidador : AbstractValidator<RegistrarSerieCo
     }
 }
 
-public sealed class RegistrarSerieHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+public sealed class RegistrarSerieHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<RegistrarSerieComando, Result<SesionDto>>
 {
     public async Task<Result<SesionDto>> Handle(RegistrarSerieComando request, CancellationToken cancellationToken)
     {
-        var sesion = await MapeoSesion.CargarAsync(db, request.SesionId, cancellationToken);
+        var sesion = await MapeoSesion.CargarAsync(db, usuario.Id, request.SesionId, cancellationToken);
         if (sesion is null)
         {
             return Error.NoEncontrado(CodigosError.SesionNoEncontrada, "No existe esa sesión.");
@@ -147,12 +146,12 @@ public sealed class FinalizarEntrenamientoValidador : AbstractValidator<Finaliza
     public FinalizarEntrenamientoValidador() => RuleFor(x => x.Nota).MaximumLength(500);
 }
 
-public sealed class FinalizarEntrenamientoHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+public sealed class FinalizarEntrenamientoHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<FinalizarEntrenamientoComando, Result<SesionDto>>
 {
     public async Task<Result<SesionDto>> Handle(FinalizarEntrenamientoComando request, CancellationToken cancellationToken)
     {
-        var sesion = await MapeoSesion.CargarAsync(db, request.SesionId, cancellationToken);
+        var sesion = await MapeoSesion.CargarAsync(db, usuario.Id, request.SesionId, cancellationToken);
         if (sesion is null)
         {
             return Error.NoEncontrado(CodigosError.SesionNoEncontrada, "No existe esa sesión.");
@@ -169,15 +168,15 @@ public sealed class FinalizarEntrenamientoHandler(IFormioDbContext db, ServicioR
     }
 }
 
-public sealed record ObtenerSesionConsulta(Guid Id) : IRequest<Result<SesionDto>>;
+public sealed record ObtenerSesionConsulta(Guid Id) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<SesionDto>>;
 
-public sealed class ObtenerSesionHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas)
+public sealed class ObtenerSesionHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IUsuarioActual usuario)
     : IRequestHandler<ObtenerSesionConsulta, Result<SesionDto>>
 {
     public async Task<Result<SesionDto>> Handle(ObtenerSesionConsulta request, CancellationToken cancellationToken)
     {
         var sesion = await db.SesionesEntrenamiento.AsNoTracking().Include(s => s.Series)
-            .FirstOrDefaultAsync(s => s.Id == request.Id, cancellationToken);
+            .FirstOrDefaultAsync(s => s.Id == request.Id && s.UsuarioId == usuario.Id, cancellationToken);
         return sesion is null
             ? Error.NoEncontrado(CodigosError.SesionNoEncontrada, "No existe esa sesión.")
             : await MapeoSesion.ADtoAsync(sesion, db, rutinas, cancellationToken);

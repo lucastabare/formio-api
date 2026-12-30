@@ -15,12 +15,12 @@ public sealed class LogroDto
     public DateTime Fecha { get; init; }
 }
 
-public sealed record ListarLogrosConsulta : IRequest<Result<IReadOnlyList<LogroDto>>>;
+public sealed record ListarLogrosConsulta : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<IReadOnlyList<LogroDto>>>;
 
-public sealed class ListarLogrosHandler(ILectura lectura) : IRequestHandler<ListarLogrosConsulta, Result<IReadOnlyList<LogroDto>>>
+public sealed class ListarLogrosHandler(ILectura lectura, IUsuarioActual usuario) : IRequestHandler<ListarLogrosConsulta, Result<IReadOnlyList<LogroDto>>>
 {
-    private const string Sql = "SELECT `Id`, `Tipo`, `Titulo`, `Descripcion`, `Valor`, `Fecha` FROM `Logros` ORDER BY `Fecha` DESC";
+    private const string Sql = "SELECT `Id`, `Tipo`, `Titulo`, `Descripcion`, `Valor`, `Fecha` FROM `Logros` WHERE `UsuarioId` = @UsuarioId ORDER BY `Fecha` DESC";
 
     public async Task<Result<IReadOnlyList<LogroDto>>> Handle(ListarLogrosConsulta request, CancellationToken cancellationToken) =>
-        Result.Exito(await lectura.ListarAsync<LogroDto>(Sql, null, cancellationToken));
+        Result.Exito(await lectura.ListarAsync<LogroDto>(Sql, new { UsuarioId = usuario.Id }, cancellationToken));
 }

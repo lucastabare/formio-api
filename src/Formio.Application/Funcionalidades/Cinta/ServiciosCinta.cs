@@ -53,14 +53,14 @@ public sealed record CintaHoyDto(
     HechoCintaDto Hecho);
 
 /// <summary>Plan de cinta y lo hecho en el día.</summary>
-public sealed class ServicioCinta(IFormioDbContext db)
+public sealed class ServicioCinta(IFormioDbContext db, IUsuarioActual usuario)
 {
     private static readonly CultureInfo Argentina = CultureInfo.GetCultureInfo("es-AR");
 
     public async Task<EstadoPlanCinta> EstadoAsync(DateOnly hoy, CancellationToken ct)
     {
         var sesiones = await db.SesionesCinta.AsNoTracking()
-            .Where(s => s.Fecha <= hoy)
+            .Where(s => s.UsuarioId == usuario.Id && s.Fecha <= hoy)
             .Select(s => new { s.Fecha, s.Minutos })
             .ToListAsync(ct);
         return PlanCinta.Calcular(sesiones.Select(s => (s.Fecha, s.Minutos)), hoy);
@@ -68,9 +68,9 @@ public sealed class ServicioCinta(IFormioDbContext db)
 
     public async Task<CintaHoyDto> HoyAsync(DateOnly hoy, CancellationToken ct)
     {
-        var perfil = await db.Perfiles.AsNoTracking().OrderBy(p => p.Id).FirstOrDefaultAsync(ct);
+        var perfil = await db.Perfiles.AsNoTracking().FirstOrDefaultAsync(p => p.UsuarioId == usuario.Id, ct);
         var estado = await EstadoAsync(hoy, ct);
-        var sesiones = (await db.SesionesCinta.AsNoTracking().Where(s => s.Fecha == hoy).ToListAsync(ct))
+        var sesiones = (await db.SesionesCinta.AsNoTracking().Where(s => s.UsuarioId == usuario.Id && s.Fecha == hoy).ToListAsync(ct))
             .OrderBy(s => s.FechaHoraInicio)
             .ToList();
         var minutos = sesiones.Sum(s => s.Minutos);
@@ -101,21 +101,21 @@ public sealed class ServicioCinta(IFormioDbContext db)
 }
 
 /// <summary>Kcal quemadas en el día (cinta + gym) en <see cref="ResumenDiario"/>.</summary>
-public sealed class ServicioActividad(IFormioDbContext db, IReloj reloj)
+public sealed class ServicioActividad(IFormioDbContext db, IReloj reloj, IUsuarioActual usuario)
 {
     /// <summary>El último pesaje hasta <paramref name="fecha"/>; si no hay, el primero. Null sin pesajes.</summary>
     public async Task<decimal?> PesoParaAsync(DateOnly fecha, CancellationToken ct) =>
-        await db.Pesajes.AsNoTracking().Where(p => p.Fecha <= fecha)
+        await db.Pesajes.AsNoTracking().Where(p => p.UsuarioId == usuario.Id && p.Fecha <= fecha)
             .OrderByDescending(p => p.FechaHora).Select(p => (decimal?)p.PesoKg).FirstOrDefaultAsync(ct)
-        ?? await db.Pesajes.AsNoTracking()
+        ?? await db.Pesajes.AsNoTracking().Where(p => p.UsuarioId == usuario.Id)
             .OrderBy(p => p.FechaHora).Select(p => (decimal?)p.PesoKg).FirstOrDefaultAsync(ct);
 
     public async Task RecalcularDiaAsync(DateOnly fecha, CancellationToken ct)
     {
-        var cinta = (await db.SesionesCinta.AsNoTracking().Where(s => s.Fecha == fecha).Select(s => s.KcalEstimadas).ToListAsync(ct)).Sum();
+        var cinta = (await db.SesionesCinta.AsNoTracking().Where(s => s.UsuarioId == usuario.Id && s.Fecha == fecha).Select(s => s.KcalEstimadas).ToListAsync(ct)).Sum();
 
         var sesionesGym = await db.SesionesEntrenamiento.AsNoTracking()
-            .Where(s => s.Fecha == fecha && s.Estado == EstadoSesion.Completada && s.FechaHoraFin != null)
+            .Where(s => s.UsuarioId == usuario.Id && s.Fecha == fecha && s.Estado == EstadoSesion.Completada && s.FechaHoraFin != null)
             .Select(s => new { s.CodigoRutina, s.FechaHoraInicio, Fin = s.FechaHoraFin!.Value })
             .ToListAsync(ct);
         var gym = 0m;
@@ -124,11 +124,11 @@ public sealed class ServicioActividad(IFormioDbContext db, IReloj reloj)
             gym = sesionesGym.Sum(s => CalculadoraGasto.KcalSesionGym(s.CodigoRutina, peso, (decimal)(s.Fin - s.FechaHoraInicio).TotalMinutes));
         }
 
-        var resumen = await db.ResumenesDiarios.FirstOrDefaultAsync(r => r.Fecha == fecha, ct);
+        var resumen = await db.ResumenesDiarios.FirstOrDefaultAsync(r => r.UsuarioId == usuario.Id && r.Fecha == fecha, ct);
         if (resumen is null)
         {
-            var perfil = await db.PerfilAsync(ct);
-            resumen = ResumenDiario.Crear(fecha);
+            var perfil = await db.PerfilAsync(usuario.Id, ct);
+            resumen = ResumenDiario.Crear(usuario.Id, fecha);
             resumen.Actualizar(Nutrientes.Cero, 0, perfil?.KcalObjetivo, perfil?.ProteinaObjetivoG, reloj.Ahora);
             db.ResumenesDiarios.Add(resumen);
         }

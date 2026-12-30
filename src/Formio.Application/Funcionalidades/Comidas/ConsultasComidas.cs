@@ -33,24 +33,24 @@ public sealed class ItemFila
     public OrigenItem Origen { get; init; }
 }
 
-public sealed record ListarComidasConsulta(DateOnly? Fecha) : IRequest<Result<IReadOnlyList<ComidaDto>>>;
+public sealed record ListarComidasConsulta(DateOnly? Fecha) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<IReadOnlyList<ComidaDto>>>;
 
-public sealed class ListarComidasHandler(ILectura lectura, IReloj reloj) : IRequestHandler<ListarComidasConsulta, Result<IReadOnlyList<ComidaDto>>>
+public sealed class ListarComidasHandler(ILectura lectura, IReloj reloj, IUsuarioActual usuario) : IRequestHandler<ListarComidasConsulta, Result<IReadOnlyList<ComidaDto>>>
 {
     private const string SqlComidas = """
         SELECT `Id`, `Fecha`, `Tipo`, `Hora`, `Nota`, `KcalTotal`, `ProteinaG`, `CarbohidratosG`, `GrasaG`
-        FROM `Comidas` WHERE `Fecha` = @Fecha ORDER BY `Tipo`, `Hora`
+        FROM `Comidas` WHERE `UsuarioId` = @UsuarioId AND `Fecha` = @Fecha ORDER BY `Tipo`, `Hora`
         """;
 
     private const string SqlItems = """
         SELECT i.`Id`, i.`ComidaId`, i.`AlimentoId`, i.`Descripcion`, i.`Gramos`, i.`Kcal`, i.`ProteinaG`, i.`CarbohidratosG`, i.`GrasaG`, i.`Origen`
         FROM `ComidaItems` i INNER JOIN `Comidas` c ON c.`Id` = i.`ComidaId`
-        WHERE c.`Fecha` = @Fecha
+        WHERE c.`UsuarioId` = @UsuarioId AND c.`Fecha` = @Fecha
         """;
 
     public async Task<Result<IReadOnlyList<ComidaDto>>> Handle(ListarComidasConsulta request, CancellationToken cancellationToken)
     {
-        var parametros = new { Fecha = request.Fecha ?? reloj.Hoy };
+        var parametros = new { UsuarioId = usuario.Id, Fecha = request.Fecha ?? reloj.Hoy };
         var comidas = await lectura.ListarAsync<ComidaFila>(SqlComidas, parametros, cancellationToken);
         var items = (await lectura.ListarAsync<ItemFila>(SqlItems, parametros, cancellationToken)).ToLookup(i => i.ComidaId);
 
@@ -93,30 +93,30 @@ public sealed class ResumenFila
     public int? ProteinaObjetivoG { get; init; }
 }
 
-public sealed record ResumenDiaConsulta(DateOnly? Fecha) : IRequest<Result<ResumenDiaDto>>;
+public sealed record ResumenDiaConsulta(DateOnly? Fecha) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<ResumenDiaDto>>;
 
-public sealed class ResumenDiaHandler(ILectura lectura, IReloj reloj) : IRequestHandler<ResumenDiaConsulta, Result<ResumenDiaDto>>
+public sealed class ResumenDiaHandler(ILectura lectura, IReloj reloj, IUsuarioActual usuario) : IRequestHandler<ResumenDiaConsulta, Result<ResumenDiaDto>>
 {
     private const string SqlResumen = """
         SELECT `KcalConsumidas`, `ProteinaG`, `CarbohidratosG`, `GrasaG`, `CantidadComidas`, `KcalObjetivo`, `ProteinaObjetivoG`
-        FROM `ResumenesDiarios` WHERE `Fecha` = @Fecha
+        FROM `ResumenesDiarios` WHERE `UsuarioId` = @UsuarioId AND `Fecha` = @Fecha
         """;
 
     private const string SqlPorTipo = """
-        SELECT `Tipo`, SUM(`KcalTotal`) AS `Kcal` FROM `Comidas` WHERE `Fecha` = @Fecha GROUP BY `Tipo` ORDER BY `Tipo`
+        SELECT `Tipo`, SUM(`KcalTotal`) AS `Kcal` FROM `Comidas` WHERE `UsuarioId` = @UsuarioId AND `Fecha` = @Fecha GROUP BY `Tipo` ORDER BY `Tipo`
         """;
 
     public async Task<Result<ResumenDiaDto>> Handle(ResumenDiaConsulta request, CancellationToken cancellationToken)
     {
         var fecha = request.Fecha ?? reloj.Hoy;
-        var resumen = await lectura.PrimeroAsync<ResumenFila>(SqlResumen, new { Fecha = fecha }, cancellationToken) ?? new ResumenFila();
-        var porTipo = await lectura.ListarAsync<KcalPorTipoFila>(SqlPorTipo, new { Fecha = fecha }, cancellationToken);
+        var resumen = await lectura.PrimeroAsync<ResumenFila>(SqlResumen, new { UsuarioId = usuario.Id, Fecha = fecha }, cancellationToken) ?? new ResumenFila();
+        var porTipo = await lectura.ListarAsync<KcalPorTipoFila>(SqlPorTipo, new { UsuarioId = usuario.Id, Fecha = fecha }, cancellationToken);
 
         var kcalObjetivo = resumen.KcalObjetivo;
         var proteinaObjetivo = resumen.ProteinaObjetivoG;
         if (kcalObjetivo is null || proteinaObjetivo is null)
         {
-            var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, null, cancellationToken);
+            var perfil = await lectura.PrimeroAsync<PerfilFila>(PerfilFila.Sql, new { UsuarioId = usuario.Id }, cancellationToken);
             kcalObjetivo ??= perfil?.KcalObjetivo;
             proteinaObjetivo ??= perfil?.ProteinaObjetivoG;
         }

@@ -27,7 +27,7 @@ public sealed class ServicioPesosPerfil(IFormioDbContext db, IReloj reloj)
 {
     public async Task ActualizarAsync(Domain.Entidades.Perfil perfil, CancellationToken ct)
     {
-        var pesajes = db.Pesajes.AsNoTracking();
+        var pesajes = db.Pesajes.AsNoTracking().Where(p => p.UsuarioId == perfil.UsuarioId);
         var actual = await pesajes.OrderByDescending(p => p.FechaHora).Select(p => (decimal?)p.PesoKg).FirstOrDefaultAsync(ct);
         var primero = await pesajes.OrderBy(p => p.FechaHora).Select(p => new { p.PesoKg, p.Fecha }).FirstOrDefaultAsync(ct);
         var minimo = await pesajes.MinAsync(p => (decimal?)p.PesoKg, ct);
@@ -42,7 +42,7 @@ internal static class ObjetivosDelDia
     public static async Task ActualizarAsync(IFormioDbContext db, Domain.Entidades.Perfil perfil, IReloj reloj, CancellationToken ct)
     {
         var hoy = reloj.Hoy;
-        var resumen = await db.ResumenesDiarios.FirstOrDefaultAsync(r => r.Fecha == hoy, ct);
+        var resumen = await db.ResumenesDiarios.FirstOrDefaultAsync(r => r.UsuarioId == perfil.UsuarioId && r.Fecha == hoy, ct);
         resumen?.Actualizar(
             new Domain.Entidades.Nutrientes(resumen.KcalConsumidas, resumen.ProteinaG, resumen.CarbohidratosG, resumen.GrasaG),
             resumen.CantidadComidas,

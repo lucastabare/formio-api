@@ -8,5 +8,6 @@ public enum TipoError
     NoAutorizado = 4,
     Prohibido = 5,
     Interno = 6,
-    NoDisponible = 7
+    NoDisponible = 7,
+    DemasiadasSolicitudes = 8
 }

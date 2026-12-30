@@ -19,9 +19,9 @@ public sealed class SesionResumenDto
     public decimal VolumenKg { get; init; }
 }
 
-public sealed record ListarSesionesConsulta(DateOnly? Desde, DateOnly? Hasta) : IRequest<Result<IReadOnlyList<SesionResumenDto>>>;
+public sealed record ListarSesionesConsulta(DateOnly? Desde, DateOnly? Hasta) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<IReadOnlyList<SesionResumenDto>>>;
 
-public sealed class ListarSesionesHandler(ILectura lectura, IReloj reloj)
+public sealed class ListarSesionesHandler(ILectura lectura, IReloj reloj, IUsuarioActual usuario)
     : IRequestHandler<ListarSesionesConsulta, Result<IReadOnlyList<SesionResumenDto>>>
 {
     private const string Sql = """
@@ -30,7 +30,7 @@ public sealed class ListarSesionesHandler(ILectura lectura, IReloj reloj)
                COALESCE(SUM(COALESCE(se.`PesoKg`, 0) * COALESCE(se.`Reps`, 0)), 0) AS `VolumenKg`
         FROM `SesionesEntrenamiento` s
         LEFT JOIN `SeriesEntrenamiento` se ON se.`SesionId` = s.`Id`
-        WHERE s.`Fecha` BETWEEN @Desde AND @Hasta
+        WHERE s.`UsuarioId` = @UsuarioId AND s.`Fecha` BETWEEN @Desde AND @Hasta
         GROUP BY s.`Id`, s.`Fecha`, s.`CodigoRutina`, s.`Semana`, s.`Estado`, s.`FechaHoraInicio`, s.`FechaHoraFin`
         ORDER BY s.`FechaHoraInicio` DESC
         """;
@@ -39,7 +39,7 @@ public sealed class ListarSesionesHandler(ILectura lectura, IReloj reloj)
     {
         var hasta = request.Hasta ?? reloj.Hoy;
         var desde = request.Desde ?? hasta.AddDays(-90);
-        return Result.Exito(await lectura.ListarAsync<SesionResumenDto>(Sql, new { Desde = desde, Hasta = hasta }, cancellationToken));
+        return Result.Exito(await lectura.ListarAsync<SesionResumenDto>(Sql, new { UsuarioId = usuario.Id, Desde = desde, Hasta = hasta }, cancellationToken));
     }
 }
 
@@ -52,12 +52,12 @@ public sealed class RachaDto
 
 public sealed record ObtenerRachaConsulta : IRequest<Result<RachaDto>>;
 
-public sealed class ObtenerRachaHandler(ILectura lectura) : IRequestHandler<ObtenerRachaConsulta, Result<RachaDto>>
+public sealed class ObtenerRachaHandler(ILectura lectura, IUsuarioActual usuario) : IRequestHandler<ObtenerRachaConsulta, Result<RachaDto>>
 {
-    public const string Sql = "SELECT `Actual`, `Mejor`, `UltimaFecha` FROM `Rachas` WHERE `Tipo` = 1";
+    public const string Sql = "SELECT `Actual`, `Mejor`, `UltimaFecha` FROM `Rachas` WHERE `UsuarioId` = @UsuarioId AND `Tipo` = 1";
 
     public async Task<Result<RachaDto>> Handle(ObtenerRachaConsulta request, CancellationToken cancellationToken) =>
-        await lectura.PrimeroAsync<RachaDto>(Sql, null, cancellationToken) ?? new RachaDto();
+        await lectura.PrimeroAsync<RachaDto>(Sql, new { UsuarioId = usuario.Id }, cancellationToken) ?? new RachaDto();
 }
 
 public sealed class SesionEjercicioDto
@@ -72,19 +72,19 @@ public sealed class SesionEjercicioDto
 
 public sealed record HistorialEjercicioDto(Guid EjercicioId, decimal? MejorPesoHistoricoKg, IReadOnlyList<SesionEjercicioDto> Sesiones);
 
-public sealed record HistorialEjercicioConsulta(Guid EjercicioId) : IRequest<Result<HistorialEjercicioDto>>;
+public sealed record HistorialEjercicioConsulta(Guid EjercicioId) : Seguimiento.IConsultaDeSeguimiento, IRequest<Result<HistorialEjercicioDto>>;
 
 public sealed class HistorialEjercicioValidador : AbstractValidator<HistorialEjercicioConsulta>
 {
     public HistorialEjercicioValidador() => RuleFor(x => x.EjercicioId).NotEmpty();
 }
 
-public sealed class HistorialEjercicioHandler(ILectura lectura) : IRequestHandler<HistorialEjercicioConsulta, Result<HistorialEjercicioDto>>
+public sealed class HistorialEjercicioHandler(ILectura lectura, IUsuarioActual usuario) : IRequestHandler<HistorialEjercicioConsulta, Result<HistorialEjercicioDto>>
 {
     private const string Sql = """
         SELECT `SesionId`, `Fecha`, `MejorPesoKg`, `RepsTotales`, `VolumenKg`, `Series`
         FROM `vw_HistorialEjercicio`
-        WHERE `EjercicioId` = @EjercicioId
+        WHERE `UsuarioId` = @UsuarioId AND `EjercicioId` = @EjercicioId
         ORDER BY `Fecha`
         """;
 
@@ -97,7 +97,7 @@ public sealed class HistorialEjercicioHandler(ILectura lectura) : IRequestHandle
             return Error.NoEncontrado(CodigosError.EjercicioNoEncontrado, "No existe ese ejercicio.");
         }
 
-        var sesiones = await lectura.ListarAsync<SesionEjercicioDto>(Sql, new { request.EjercicioId }, cancellationToken);
+        var sesiones = await lectura.ListarAsync<SesionEjercicioDto>(Sql, new { UsuarioId = usuario.Id, request.EjercicioId }, cancellationToken);
         return new HistorialEjercicioDto(request.EjercicioId, sesiones.Max(s => s.MejorPesoKg), sesiones);
     }
 }
