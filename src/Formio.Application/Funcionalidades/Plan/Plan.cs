@@ -10,9 +10,15 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Formio.Application.Funcionalidades.Plan;
 
+/// <summary>
+/// Ejercicio del plan. Además de la definición del puesto trae, como <c>rutina-del-dia</c>, la prescripción de la
+/// semana actual del plan (series, reps o duración, descanso, indicación) y las imágenes del ejercicio del catálogo.
+/// </summary>
 public sealed record EjercicioPlanDto(
     Guid Id, string Clave, string Nombre, Guid? EjercicioId, TipoEjercicioPlan Tipo, int Orden,
-    decimal IncrementoKg, int? DuracionMinBase, bool EsCalentamiento, string? Notas);
+    decimal IncrementoKg, int? DuracionMinBase, bool EsCalentamiento, string? Notas,
+    int Series, int? RepsMin, int? RepsMax, int? DuracionSeg, int? DuracionMin, int DescansoSeg, string Indicacion,
+    IReadOnlyList<string> Imagenes);
 
 public sealed record RutinaPlanDto(Guid Id, string Codigo, string Nombre, IReadOnlyList<EjercicioPlanDto> Ejercicios);
 
@@ -22,18 +28,27 @@ public sealed record PlanDto(
 
 internal static class MapeoPlan
 {
-    public static PlanDto ADto(PlanEntrenamiento plan, Domain.Entidades.Perfil perfil, DateOnly hoy)
+    public static async Task<PlanDto> ADtoAsync(
+        PlanEntrenamiento plan, Domain.Entidades.Perfil perfil, DateOnly hoy, ServicioRutinaDelDia rutinas, CancellationToken ct)
     {
         var semana = Math.Max(ProgresionPlan.Semana(plan.FechaInicio, hoy), 1);
+        var imagenes = await rutinas.ImagenesAsync(
+            plan.Rutinas.SelectMany(r => r.Ejercicios).Where(e => e.EjercicioId is not null).Select(e => e.EjercicioId!.Value), ct);
         return new PlanDto(
             plan.Id, plan.FechaInicio, plan.Descripcion, semana, ProgresionPlan.Fase(semana),
             perfil.DiasGym.Select(d => d.ADiaSemana()).ToList(), perfil.DiaCardio?.ADiaSemana(),
             PlantillaPlanPrincipiante.SemanaInicioCardio,
             plan.Rutinas.OrderBy(r => r.Orden).Select(r => new RutinaPlanDto(
                 r.Id, r.Codigo, r.Nombre,
-                r.Ejercicios.OrderBy(e => e.Orden).Select(e => new EjercicioPlanDto(
-                    e.Id, e.Clave, e.Nombre, e.EjercicioId, e.Tipo, e.Orden, e.IncrementoKg,
-                    e.DuracionMinBase, e.EsCalentamiento, e.Notas)).ToList())).ToList());
+                r.Ejercicios.OrderBy(e => e.Orden).Select(e =>
+                {
+                    var p = e.Prescribir(semana);
+                    return new EjercicioPlanDto(
+                        e.Id, e.Clave, e.Nombre, e.EjercicioId, e.Tipo, e.Orden, e.IncrementoKg,
+                        e.DuracionMinBase, e.EsCalentamiento, e.Notas,
+                        p.Series, p.RepsMin, p.RepsMax, p.DuracionSeg, p.DuracionMin, p.DescansoSeg, p.Indicacion,
+                        e.EjercicioId is { } id && imagenes.TryGetValue(id, out var urls) ? urls : []);
+                }).ToList())).ToList());
     }
 }
 
@@ -47,9 +62,10 @@ public sealed class GenerarPlanValidador : AbstractValidator<GenerarPlanComando>
             .WithMessage("La fecha de inicio tiene que estar dentro de los 60 días de hoy.");
 }
 
-public sealed class GenerarPlanHandler(IFormioDbContext db, IReloj reloj) : IRequestHandler<GenerarPlanComando, Result<PlanDto>>
+public sealed class GenerarPlanHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+    : IRequestHandler<GenerarPlanComando, Result<PlanDto>>
 {
-    public const string FuentePlan = "free-exercise-db";
+    public const string FuentePlan = EquivalenciasCatalogoPlan.Fuente;
 
     public async Task<Result<PlanDto>> Handle(GenerarPlanComando request, CancellationToken cancellationToken)
     {
@@ -62,55 +78,38 @@ public sealed class GenerarPlanHandler(IFormioDbContext db, IReloj reloj) : IReq
         var activos = await db.PlanesEntrenamiento.Where(p => p.Activo).ToListAsync(cancellationToken);
         activos.ForEach(p => p.Desactivar());
 
-        var plantilla = PlantillaPlanPrincipiante.Rutinas;
-        var candidatos = plantilla.SelectMany(r => r.Puestos).SelectMany(p => p.Candidatos).Distinct().ToList();
-        var porId = await db.Ejercicios.AsNoTracking()
-            .Where(e => e.Fuente == FuentePlan && candidatos.Contains(e.IdExterno))
-            .Select(e => new { e.Id, e.IdExterno })
-            .ToDictionaryAsync(e => e.IdExterno, e => e.Id, cancellationToken);
-
-        var resueltos = new Dictionary<string, Guid?>();
-        foreach (var puesto in plantilla.SelectMany(r => r.Puestos))
-        {
-            resueltos[puesto.Clave] = await ResolverAsync(puesto, porId, cancellationToken);
-        }
-
-        var plan = PlanEntrenamiento.Generar(request.FechaInicio ?? reloj.Hoy, plantilla, p => resueltos[p.Clave], reloj.Ahora);
+        // Solo la tabla de equivalencias: si el catálogo todavía no está importado el puesto queda sin vincular y
+        // POST /api/admin/plan/vincular-catalogo (o el final de la importación) lo vincula después.
+        var catalogo = await CatalogoPlan.IdsAsync(db, cancellationToken);
+        var plan = PlanEntrenamiento.Generar(
+            request.FechaInicio ?? reloj.Hoy, PlantillaPlanPrincipiante.Rutinas, p => CatalogoPlan.Resolver(p.Clave, catalogo), reloj.Ahora);
         db.PlanesEntrenamiento.Add(plan);
         await db.SaveChangesAsync(cancellationToken);
-        return MapeoPlan.ADto(plan, perfil, reloj.Hoy);
+        return await MapeoPlan.ADtoAsync(plan, perfil, reloj.Hoy, rutinas, cancellationToken);
     }
+}
 
-    private async Task<Guid?> ResolverAsync(PuestoPlantilla puesto, Dictionary<string, Guid> porId, CancellationToken ct)
+/// <summary>Resolución de un puesto del plan a un ejercicio del catálogo según <see cref="EquivalenciasCatalogoPlan"/>.</summary>
+internal static class CatalogoPlan
+{
+    /// <summary>IdExterno → Id de los ejercicios importados que usa la tabla de equivalencias.</summary>
+    public static Task<Dictionary<string, Guid>> IdsAsync(IFormioDbContext db, CancellationToken ct)
     {
-        foreach (var candidato in puesto.Candidatos)
-        {
-            if (porId.TryGetValue(candidato, out var id))
-            {
-                return id;
-            }
-        }
-
-        foreach (var termino in puesto.TerminosBusqueda)
-        {
-            var encontrado = await db.Ejercicios.AsNoTracking()
-                .Where(e => e.Nombre.ToLower().Contains(termino))
-                .OrderBy(e => e.Nombre.Length)
-                .Select(e => (Guid?)e.Id)
-                .FirstOrDefaultAsync(ct);
-            if (encontrado is not null)
-            {
-                return encontrado;
-            }
-        }
-
-        return null;
+        var ids = EquivalenciasCatalogoPlan.IdsExternos;
+        return db.Ejercicios.AsNoTracking()
+            .Where(e => e.Fuente == EquivalenciasCatalogoPlan.Fuente && ids.Contains(e.IdExterno))
+            .Select(e => new { e.Id, e.IdExterno })
+            .ToDictionaryAsync(e => e.IdExterno, e => e.Id, StringComparer.Ordinal, ct);
     }
+
+    public static Guid? Resolver(string clave, IReadOnlyDictionary<string, Guid> catalogo) =>
+        EquivalenciasCatalogoPlan.De(clave)?.IdExterno is { } externo && catalogo.TryGetValue(externo, out var id) ? id : null;
 }
 
 public sealed record ObtenerPlanConsulta : IRequest<Result<PlanDto>>;
 
-public sealed class ObtenerPlanHandler(IFormioDbContext db, IReloj reloj) : IRequestHandler<ObtenerPlanConsulta, Result<PlanDto>>
+public sealed class ObtenerPlanHandler(IFormioDbContext db, ServicioRutinaDelDia rutinas, IReloj reloj)
+    : IRequestHandler<ObtenerPlanConsulta, Result<PlanDto>>
 {
     public async Task<Result<PlanDto>> Handle(ObtenerPlanConsulta request, CancellationToken cancellationToken)
     {
@@ -121,7 +120,7 @@ public sealed class ObtenerPlanHandler(IFormioDbContext db, IReloj reloj) : IReq
             return Error.NoEncontrado(CodigosError.PlanNoEncontrado, "Todavía no hay un plan. Generalo con POST /api/plan/generar.");
         }
 
-        return MapeoPlan.ADto(plan, perfil, reloj.Hoy);
+        return await MapeoPlan.ADtoAsync(plan, perfil, reloj.Hoy, rutinas, cancellationToken);
     }
 }
 

@@ -150,7 +150,8 @@ public sealed class IntegracionSqliteTests
     public async Task Plan_sesion_series_y_racha()
     {
         await using var e = await NuevoConPropietario();
-        var candidato = PlantillaPlanPrincipiante.Rutinas[0].Puestos.First(p => p.Tipo == TipoEjercicioPlan.Fuerza).Candidatos[0];
+        var puestoFuerza = PlantillaPlanPrincipiante.Rutinas[0].Puestos.First(p => p.Tipo == TipoEjercicioPlan.Fuerza);
+        var candidato = EquivalenciasCatalogoPlan.De(puestoFuerza.Clave)!.IdExterno!;
         await e.Guardar(db => db.Ejercicios.Add(Ejercicio.Crear(new DatosEjercicio(GenerarPlanHandler.FuentePlan, candidato,
             "Leg Press", "quadriceps", "cuádriceps", null, "machine", "máquina", "beginner", "strength", "compound", "Push."), e.Reloj.UtcAhora)));
 
@@ -165,6 +166,69 @@ public sealed class IntegracionSqliteTests
 
         (await e.Enviar(new GenerarPlanComando(null))).Valor().Id.Should().NotBe(plan.Id, "regenerar desactiva el plan anterior sin romper sus sesiones");
         (await e.Enviar(new ObtenerPlanSemanalConsulta(null))).Valor().Dias.Should().HaveCount(7);
+    }
+
+    [Fact]
+    public async Task Plan_generado_antes_de_importar_se_vincula_sin_perder_sesiones_y_es_idempotente()
+    {
+        await using var e = await NuevoConPropietario();
+        e.Almacen.UrlPublica(Arg.Any<string?>()).Returns(c => c.Arg<string?>() is { } k ? "https://formio.test/media/" + k : null);
+
+        // 1. Plan sin catálogo: ningún puesto vinculado; se entrena igual y la serie queda sin ejercicio.
+        (await e.Enviar(new GenerarPlanComando(null))).Valor();
+        (await e.Leer(db => db.RutinaEjercicios.CountAsync(r => r.EjercicioId != null))).Should().Be(0);
+        var sesion = (await e.Enviar(new IniciarEntrenamientoComando(null, null))).Valor();
+        var fuerza = sesion.Rutina.Ejercicios.First(x => x.Tipo == TipoEjercicioPlan.Fuerza);
+        (await e.Enviar(new RegistrarSerieComando(sesion.Id, fuerza.RutinaEjercicioId, 40, 12, null))).Valor();
+        (await e.Enviar(new FinalizarEntrenamientoComando(sesion.Id, null))).Valor();
+        (await e.Leer(db => db.SeriesEntrenamiento.SingleAsync())).EjercicioId.Should().BeNull();
+
+        // 2. Se importa el catálogo (con un ejercicio de más) y un puesto quedó mal vinculado por nombre.
+        await e.Guardar(db =>
+        {
+            foreach (var id in EquivalenciasCatalogoPlan.IdsExternos.Append("Recumbent_Bike"))
+            {
+                var ejercicio = Ejercicio.Crear(new DatosEjercicio(EquivalenciasCatalogoPlan.Fuente, id, id.Replace('_', ' '),
+                    null, null, null, null, null, null, null, null, null), e.Reloj.UtcAhora);
+                ejercicio.AsignarImagenes($"ejercicios/{id}/0.jpg", $"ejercicios/{id}/1.jpg");
+                db.Ejercicios.Add(ejercicio);
+            }
+        });
+        var otro = await e.Leer(db => db.Ejercicios.Where(x => x.IdExterno == "Recumbent_Bike").Select(x => x.Id).SingleAsync());
+        await e.Guardar(db => db.RutinaEjercicios.Single(r => r.Clave == "bici-final").VincularEjercicio(otro));
+        var puestos = await e.Leer(db => db.RutinaEjercicios.CountAsync());
+
+        // 3. Re-vínculo.
+        var vinculo = (await e.Enviar(new VincularPlanConCatalogoComando())).Valor();
+        vinculo.Should().BeEquivalentTo(new
+        {
+            Puestos = puestos, Vinculados = puestos - 1, Corregidos = 1, YaVinculados = 0, SeriesActualizadas = 1,
+            SinCatalogo = Array.Empty<string>(), SinEquivalencia = Array.Empty<string>()
+        });
+        var esperado = await e.Leer(db => db.Ejercicios.Where(x => x.IdExterno == EquivalenciasCatalogoPlan.De(fuerza.Clave)!.IdExterno)
+            .Select(x => x.Id).SingleAsync());
+        (await e.Leer(db => db.SeriesEntrenamiento.SingleAsync())).EjercicioId.Should().Be(esperado, "la serie pasa a contar en el historial");
+        (await e.Leer(db => db.SesionesEntrenamiento.CountAsync())).Should().Be(1);
+        (await e.Leer(db => db.RutinaEjercicios.CountAsync(r => r.EjercicioId == null))).Should().Be(0);
+
+        // 4. Idempotente.
+        (await e.Enviar(new VincularPlanConCatalogoComando())).Valor().Should().BeEquivalentTo(new
+        {
+            Vinculados = 0, Corregidos = 0, YaVinculados = puestos, SeriesActualizadas = 0
+        });
+
+        // 5. GET /api/plan: imágenes, series, reps y descanso por ejercicio, como rutina-del-dia.
+        var plan = (await e.Enviar(new ObtenerPlanConsulta())).Valor();
+        var ejercicios = plan.Rutinas.SelectMany(r => r.Ejercicios).ToList();
+        ejercicios.Should().OnlyContain(x => x.Imagenes.Count == 2 && x.Imagenes.All(u => u.StartsWith("https://formio.test/media/ejercicios/")));
+        var prensa = ejercicios.First(x => x.Clave == "prensa-piernas");
+        prensa.Imagenes.Should().Equal("https://formio.test/media/ejercicios/Leg_Press/0.jpg", "https://formio.test/media/ejercicios/Leg_Press/1.jpg");
+        prensa.Should().BeEquivalentTo(new { Series = 2, RepsMin = 12, RepsMax = 15, DescansoSeg = 90 }, "semana 1 = técnica");
+        ejercicios.First(x => x.Clave == "plancha").Should().BeEquivalentTo(new { Series = 2, DuracionSeg = 25, DescansoSeg = 60 });
+        ejercicios.First(x => x.Clave == "caminata-inclinada-final").DuracionMin.Should().Be(10);
+        var delDia = (await e.Enviar(new ObtenerRutinaDelDiaConsulta(null))).Valor().Ejercicios.First(x => x.Clave == "prensa-piernas");
+        prensa.Imagenes.Should().Equal(delDia.Imagenes);
+        prensa.Series.Should().Be(delDia.Series);
     }
 
     [Fact]

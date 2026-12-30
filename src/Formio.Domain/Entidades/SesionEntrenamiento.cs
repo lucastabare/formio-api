@@ -104,6 +104,21 @@ public sealed class SerieEntrenamiento : Entidad
 
     public DateTime FechaHora { get; private set; }
 
+    /// <summary>
+    /// Corrige el ejercicio del catálogo de una serie ya registrada (cuando su puesto del plan se re-vincula), para que
+    /// cuente en el historial por ejercicio. Devuelve false si ya apuntaba a ese.
+    /// </summary>
+    public bool VincularEjercicio(Guid ejercicioId)
+    {
+        if (EjercicioId == ejercicioId)
+        {
+            return false;
+        }
+
+        EjercicioId = ejercicioId;
+        return true;
+    }
+
     internal static SerieEntrenamiento Crear(Guid sesionId, RutinaEjercicio ejercicio, int numero, decimal? pesoKg, int? reps, int? duracionSeg, DateTime ahora) => new()
     {
         SesionId = sesionId,

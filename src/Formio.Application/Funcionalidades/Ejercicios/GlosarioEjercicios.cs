@@ -41,10 +41,12 @@ public static class GlosarioEjercicios
         ["e-z curl bar"] = "Barra Z"
     };
 
+    /// <summary>Nombre en español del plan para cada ejercicio del catálogo que usa (según la tabla de equivalencias).</summary>
     private static readonly Dictionary<string, string> NombresPlan = PlantillaPlanPrincipiante.Rutinas
         .SelectMany(r => r.Puestos)
-        .SelectMany(p => p.Candidatos.Select(c => (Candidato: c, Nombre: p.Nombre.Replace(" (entrada en calor)", string.Empty))))
-        .GroupBy(x => x.Candidato, StringComparer.OrdinalIgnoreCase)
+        .Select(p => (IdExterno: EquivalenciasCatalogoPlan.De(p.Clave)?.IdExterno, Nombre: p.Nombre.Replace(" (entrada en calor)", string.Empty)))
+        .Where(x => x.IdExterno is not null)
+        .GroupBy(x => x.IdExterno!, StringComparer.OrdinalIgnoreCase)
         .ToDictionary(g => g.Key, g => g.First().Nombre, StringComparer.OrdinalIgnoreCase);
 
     public static string? Musculo(string? valor) => Traducir(Musculos, valor);

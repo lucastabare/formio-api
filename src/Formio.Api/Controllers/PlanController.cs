@@ -18,3 +18,14 @@ public sealed class PlanController(ISender mediador) : FormioBaseController(medi
     public Task<IActionResult> RutinaDelDia([FromQuery] DateOnly? fecha, CancellationToken ct) =>
         Enviar(new ObtenerRutinaDelDiaConsulta(fecha), ct);
 }
+
+[Route("api/admin/plan")]
+public sealed class AdminPlanController(ISender mediador) : FormioBaseController(mediador)
+{
+    /// <summary>
+    /// Vincula los ejercicios de los planes ya generados con el catálogo importado (tabla de equivalencias del
+    /// generador) y completa el ejercicio de las series ya registradas. Idempotente; no borra sesiones ni historial.
+    /// </summary>
+    [HttpPost("vincular-catalogo")]
+    public Task<IActionResult> VincularCatalogo(CancellationToken ct) => Enviar(new VincularPlanConCatalogoComando(), ct);
+}

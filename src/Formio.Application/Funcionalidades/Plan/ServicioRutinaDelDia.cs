@@ -139,7 +139,8 @@ public sealed class ServicioRutinaDelDia(IFormioDbContext db, IAlmacenObjetos al
             .ToListAsync(ct);
     }
 
-    private async Task<Dictionary<Guid, IReadOnlyList<string>>> ImagenesAsync(IEnumerable<Guid> ids, CancellationToken ct)
+    /// <summary>URLs públicas (<c>/media/...</c>) de las 2 imágenes de cada ejercicio del catálogo.</summary>
+    internal async Task<Dictionary<Guid, IReadOnlyList<string>>> ImagenesAsync(IEnumerable<Guid> ids, CancellationToken ct)
     {
         var lista = ids.Distinct().ToList();
         var filas = await db.Ejercicios.AsNoTracking()

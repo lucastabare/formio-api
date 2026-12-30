@@ -71,7 +71,7 @@ jobs:
           port: ${{ secrets.VPS_PORT }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: deploy/docker-compose.yml,deploy/importar-ejercicios.sh
+          source: deploy/docker-compose.yml,deploy/importar-ejercicios.sh,deploy/vincular-plan.sh
           target: /opt/formio
           strip_components: 1
 
@@ -109,7 +109,7 @@ jobs:
               exit 1
             fi
             mkdir -p "$DIR/minio-data" "$DIR/keys"
-            chmod +x "$DIR/importar-ejercicios.sh" 2>/dev/null || true
+            chmod +x "$DIR/importar-ejercicios.sh" "$DIR/vincular-plan.sh" 2>/dev/null || true
 
             printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
 

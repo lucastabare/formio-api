@@ -109,6 +109,18 @@ public sealed class RutinaEjercicio : Entidad
 
     public Prescripcion Prescribir(int semana) => ProgresionPlan.Prescribir(Tipo, semana, DuracionMinBase, EsCalentamiento);
 
+    /// <summary>Vincula el puesto con un ejercicio del catálogo. Devuelve false si ya apuntaba a ese.</summary>
+    public bool VincularEjercicio(Guid ejercicioId)
+    {
+        if (EjercicioId == ejercicioId)
+        {
+            return false;
+        }
+
+        EjercicioId = ejercicioId;
+        return true;
+    }
+
     internal static RutinaEjercicio Crear(Guid rutinaId, PuestoPlantilla puesto, int orden, Guid? ejercicioId) => new()
     {
         RutinaId = rutinaId,

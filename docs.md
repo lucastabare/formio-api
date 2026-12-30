@@ -241,6 +241,8 @@ sin reintentos automáticos y una a la vez) y procesa el catálogo en lotes de 2
   traducción por el resto de la importación. Lo que no se traduce queda en inglés y la próxima importación lo completa.
 - Desde el VPS: `/opt/formio/importar-ejercicios.sh` (lo copia el deploy; lee `/opt/formio/.env`, hace login con el
   dueño, encola y muestra el progreso cada 20 s hasta que termina). Opciones `--forzar` y `--sin-esperar`.
+- Al terminar bien, el mismo job corre el **re-vínculo del plan** (ver Generador de plan), así un plan generado antes
+  de importar queda con sus imágenes sin hacer nada más.
 
 Las imágenes van al bucket `formio-ejercicios` con clave `<fuente>/<idExterno>/<n>.jpg`. El bucket tiene lectura
 anónima (solo `GetObject`; son imágenes de un dataset público) porque nginx las publica en
@@ -260,8 +262,44 @@ Bajo impacto: nada de correr ni saltar; el cardio es caminata inclinada, bici o 
 | Plancha | Dead bug | |
 | Caminata inclinada 10–20 min | Bici fija 10–20 min | |
 
-Cada puesto tiene ids candidatos de free-exercise-db; si ninguno existe en el catálogo busca por nombre,
-y si el catálogo está vacío el puesto queda sin `ejercicioId` (con su nombre en español).
+**Vínculo con el catálogo.** `RutinaEjercicios.EjercicioId` (FK a `Ejercicios`, `ON DELETE SET NULL`) es lo que le da
+a cada ejercicio del plan sus imágenes, músculos e instrucciones. Sale **solo** de la tabla de equivalencias versionada
+`Formio.Domain/Gimnasio/EquivalenciasCatalogoPlan.cs` (clave del puesto → id de free-exercise-db); ya no se busca por
+nombre (el plan está en español y el catálogo en inglés, y la búsqueda por palabras podía elegir otro ejercicio). Todos
+los ids están verificados contra `dist/exercises.json` y tienen 2 imágenes, cardio incluido:
+
+| Clave | Ejercicio del plan | free-exercise-db |
+|---|---|---|
+| `calentamiento-bici`, `bici-final` | Bici fija | `Bicycling_Stationary` |
+| `prensa-piernas` | Prensa de piernas | `Leg_Press` |
+| `press-pecho-maquina` | Press de pecho en máquina | `Leverage_Chest_Press` |
+| `jalon-pecho` | Jalón al pecho | `Wide-Grip_Lat_Pulldown` |
+| `puente-gluteos` | Puente de glúteos | `Butt_Lift_Bridge` |
+| `press-hombros-mancuernas` | Press de hombros sentado con mancuernas | `Seated_Dumbbell_Press` |
+| `plancha` | Plancha | `Plank` |
+| `caminata-inclinada-final`, `caminata-inclinada` | Caminata inclinada en cinta | `Walking_Treadmill` |
+| `calentamiento-eliptico` | Elíptico | `Elliptical_Trainer` |
+| `sentadilla-goblet-cajon` | Sentadilla goblet a cajón | `Goblet_Squat` |
+| `remo-polea-sentado` | Remo sentado en polea | `Seated_Cable_Rows` |
+| `press-inclinado-mancuernas` | Press inclinado con mancuernas | `Incline_Dumbbell_Press` |
+| `curl-femoral` | Curl femoral | `Seated_Leg_Curl` |
+| `extension-cuadriceps` | Extensión de cuádriceps | `Leg_Extensions` |
+| `dead-bug` | Dead bug | `Dead_Bug` |
+
+- Al generar el plan, el puesto cuyo ejercicio todavía no está importado queda sin `ejercicioId` (con su nombre en
+  español) y se vincula después.
+- **Re-vínculo** `POST /api/admin/plan/vincular-catalogo` → 200 `{ puestos, vinculados, corregidos, yaVinculados,
+  seriesActualizadas, sinCatalogo: [clave], sinEquivalencia: [clave] }`. Recorre los puestos de **todos** los planes
+  (activo y anteriores): completa los que no tienen ejercicio, corrige los que apuntan a otro (vínculos viejos por
+  nombre) y pone el ejercicio correcto en las series ya registradas de esos puestos, que así entran en
+  `vw_HistorialEjercicio` / `GET /api/ejercicios/{id}/historial`. No borra ni recrea planes, sesiones ni series, y es
+  idempotente (la segunda corrida da todo en `yaVinculados`). `sinCatalogo` lista las claves cuyo ejercicio falta
+  importar. Lo corre también el job de importación al terminar.
+- Desde el VPS: `/opt/formio/vincular-plan.sh` (lo copia el deploy; mismo `.env` y login que la importación). Imprime
+  el resumen; sale con código 3 si falta importar algún ejercicio.
+- Para cambiar un equivalente: editar la tabla (el test `EquivalenciasCatalogoPlanTests` valida cada id contra la copia
+  de los ids del dataset en `tests/Formio.Domain.UnitTests/Datos/free-exercise-db-ids.txt`), deployar y correr
+  `vincular-plan.sh`.
 
 **Progresión** (semana = días desde el inicio del plan / 7 + 1):
 
@@ -409,10 +447,11 @@ Promedios a 1 decimal; `null` si no hay ningún día con registro.
 | GET | `/api/ejercicios/{id}/historial` | | `{ ejercicioId, sesiones: [{ fecha, mejorPesoKg, repsTotales, volumenKg, series }] }` |
 | POST | `/api/admin/ejercicios/importar?forzar` | | 202 `{ jobId, yaEnCurso, estadoUrl }` (corre en Hangfire; ver Catálogo) |
 | GET | `/api/admin/ejercicios/importar/{jobId}` · `/api/admin/ejercicios/importar/ultima` | | `{ jobId, estado, creadaUtc, inicioUtc, finUtc, progreso, error }` |
+| POST | `/api/admin/plan/vincular-catalogo` | | `{ puestos, vinculados, corregidos, yaVinculados, seriesActualizadas, sinCatalogo, sinEquivalencia }` (idempotente; ver Generador de plan) |
 | POST | `/api/plan/generar` | `{ fechaInicio? }` | `PlanDto` (desactiva el anterior) |
-| GET | `/api/plan` | | `PlanDto` |
+| GET | `/api/plan` | | `PlanDto`: `{ id, fechaInicio, descripcion, semanaActual, fase, diasGym, diaCardio, semanaInicioCardio, rutinas: [{ id, codigo, nombre, ejercicios: [{ id, clave, nombre, ejercicioId, tipo, orden, incrementoKg, duracionMinBase, esCalentamiento, notas, series, repsMin, repsMax, duracionSeg, duracionMin, descansoSeg, indicacion, imagenes: [url /media] }] }] }`. La prescripción es la de `semanaActual` (como `rutina-del-dia`, sin `pesoSugeridoKg`) |
 | GET | `/api/gym/plan-semanal?fecha` | | `{ desde, hasta, tienePlan, dias: [RutinaDelDia × 7] }`: la semana de lunes a domingo que contiene `fecha` (default hoy), cada día con la forma de `rutina-del-dia` |
-| GET | `/api/plan/rutina-del-dia?fecha` | | `{ fecha, tipoDia: "fuerza" \| "cardio" \| "descanso", semana, fase, rutina: { codigo, nombre }, ejercicios: [{ rutinaEjercicioId, clave, nombre, ejercicioId, tipo, series, repsMin, repsMax, duracionSeg, duracionMin, descansoSeg, pesoSugeridoKg, indicacion }], sesionId? }` |
+| GET | `/api/plan/rutina-del-dia?fecha` | | `{ fecha, tipoDia: "fuerza" \| "cardio" \| "descanso", semana, fase, rutina: { codigo, nombre }, ejercicios: [{ rutinaEjercicioId, clave, nombre, ejercicioId, tipo, series, repsMin, repsMax, duracionSeg, duracionMin, descansoSeg, pesoSugeridoKg, indicacion, notas, imagenes: [url /media] }], sesionId? }` |
 | POST | `/api/entrenamientos` | `{ fecha?, codigoRutina? }` | `SesionDto` (inicia la rutina del día; `codigoRutina` = `A`/`B`/`Cardio` fuerza otra) |
 | GET | `/api/entrenamientos?desde&hasta` | | `[SesionResumenDto]` |
 | GET | `/api/entrenamientos/{id}` | | `SesionDto` con series |
@@ -551,7 +590,7 @@ GitHub Actions, con el esquema de TallerYa.
 - **`deploy.yml`** — en cada push a `main` (y manual):
   1. `ci` (build y tests).
   2. Build y push a GHCR con `GHCR_USERNAME`/`GHCR_TOKEN`: `ghcr.io/<GHCR_USERNAME>/formio-api:<sha>` y `:latest`.
-  3. Copia `deploy/docker-compose.yml` y `deploy/importar-ejercicios.sh` a `/opt/formio` (scp) y entra por SSH (`VPS_HOST`, `VPS_PORT`, `VPS_USER`,
+  3. Copia `deploy/docker-compose.yml`, `deploy/importar-ejercicios.sh` y `deploy/vincular-plan.sh` a `/opt/formio` (scp) y entra por SSH (`VPS_HOST`, `VPS_PORT`, `VPS_USER`,
      `VPS_SSH_KEY`): `docker login ghcr.io` → genera `/opt/formio/.env` (permisos 600) desde los secrets →
      `docker compose pull` → aplica el esquema con `Formio.Db` (viene en la misma imagen, en `/app/db`:
      `docker compose run --rm --no-deps --entrypoint dotnet formio-api db/Formio.Db.dll`) → `docker compose up -d`.
@@ -763,7 +802,7 @@ El contenedor `tallerya-ia` se conecta a `formio-net` en cada deploy (y en el ro
 
 Flutter estable (3.38), Riverpod, go_router, dio, flutter_secure_storage, fl_chart, workmanager +
 flutter_local_notifications (+ `timezone` para los avisos programados), cached_network_image, flutter_svg,
-material_symbols_icons, wakelock_plus. Tema oscuro único "Carbon & Crimson" centralizado en
+wakelock_plus. Tema oscuro único "Carbon & Crimson" centralizado en
 `lib/core/theme` (`FormioColors`, `Pillar`, `FormioIcons`, `AppTheme.dark`); fuentes incluidas como assets
 (Space Grotesk, Inter, JetBrains Mono para los números), sin descargas en runtime.
 
@@ -790,8 +829,16 @@ barra inferior con Inicio · Peso · Comidas · Gym · Cuenta y botón flotante 
 - Regenerar: `pip install resvg-py fonttools` → `python tool/brand/generate_brand.py` →
   `dart run flutter_launcher_icons` → `dart run flutter_native_splash:create` (configurados en `pubspec.yaml`,
   splash de Android 12+ incluido). `res/raw/keep.xml` evita que R8 descarte `ic_stat_formio`.
-- **Íconos**: un solo set, Material Symbols Rounded (`material_symbols_icons`); el tab activo va relleno y con el
-  color de su pilar (peso `#E4E4E7`, comidas `#F59E0B`, gym y cinta `#EF4444`).
+- **Íconos**: un solo set, Material Symbols Rounded, en dos fuentes **estáticas** incluidas como assets
+  (`FormioSymbols` contorno y `FormioSymbolsFilled` relleno, clases `Sym` / `SymFilled`). No se usa la fuente
+  variable del paquete `material_symbols_icons`: el tree-shaking de íconos del build release le rompía la tabla
+  `gvar` y los íconos no se veían. Barra inferior: inactivas en contorno `#A1A1AA`, activa rellena `#F4F4F5` sobre
+  el indicador `#2A1215` con borde rojo. En chips, gráficos y tarjetas cada pilar usa su color (peso `#E4E4E7`,
+  comidas `#F59E0B`, gym y cinta `#EF4444`). Al usar un ícono nuevo hay que regenerar las fuentes:
+  `pip install fonttools` → `python tool/icons/generate_icons.py` (lee el paquete desde el pub cache).
+- **Ejercicios del plan**: miniatura (primera imagen) y prescripción salen de `rutina-del-dia` / `plan-semanal`,
+  que traen `imagenes`, `series` y reps (`GET /api/plan` también los trae, con la prescripción de la semana actual). El detalle
+  (`/gym/ejercicio/:id`) suma músculos, equipamiento e instrucciones de `GET /api/ejercicios/{id}`.
 
 ### Configuración (sin secrets en el repo)
 
@@ -920,7 +967,8 @@ muestra solo como texto: la app no busca recetas dentro del texto.
 ```
 flutter pub get
 flutter analyze
-flutter test
+flutter test                                   # incluye layout a 360x800 y 320x640 y goldens (test/ui)
+flutter test test/ui/golden_test.dart --update-goldens   # tras un cambio visual buscado
 flutter run --dart-define-from-file=env.local.json
 flutter build apk --release --dart-define-from-file=env.local.json   # sin key.properties firma con la clave debug
 ```
@@ -929,7 +977,8 @@ flutter build apk --release --dart-define-from-file=env.local.json   # sin key.p
 
 `.github/workflows/android-apk.yml`, en cada push a `main` (y manual):
 
-1. `flutter pub get` → `flutter analyze` → `flutter test`.
+1. `flutter pub get` → `flutter analyze` → `flutter test --exclude-tags golden` (los goldens dependen del
+   sistema operativo que rasteriza el texto; se corren en local).
 2. Verifica que estén todos los secrets (si falta uno, corta y dice cuál).
 3. Decodifica el keystore a `android/app/upload-keystore.jks` y escribe `android/key.properties` (los dos ignorados
    por git y borrados al final del job). `android/app/build.gradle.kts` firma el release con esa clave; sin
